@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException
+
+from app.core.config import settings
+from app.models.schemas import (
+    AnalysisResult,
+    AnalyzeRequest,
+    BatchAnalyzeRequest,
+    BatchAnalyzeResponse,
+    Candle,
+    Pattern,
+)
+from app.services.analysis_engine import run_analysis
+from app.services.pattern_engine_adapter import get_pattern_catalog, get_pattern_engine_status
+from app.services.ingestion_worker import periodic_ingestion_worker
+from app.services.report_cache import get_latest_report_from_cache
+from app.services.sample_data import generate_sample_candles
+from app.services.store import analysis_store, latest_analysis_by_instrument
+from app.services.database_service import get_candles_from_db, get_financial_prices
+from app.services.kafka_financial_consumer import financial_price_consumer
+from app.services.cache_service import (
+    get_candles_from_cache,
+    cache_candles,
+    get_prices_from_cache,
+    cache_prices,
+)
+
+router = APIRouter()
+
+
+def _run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
+    try:
+        return run_analysis(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/health")
+def health_check() -> dict:
+    return {
+        "status": "ok",
+        "service": settings.app_name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.post("/analyze", response_model=AnalysisResult)
+def analyze(payload: AnalyzeRequest) -> AnalysisResult:
+    return _run_analysis(payload)
+
+
+@router.post("/batch", response_model=BatchAnalyzeResponse)
+def batch_analyze(payload: BatchAnalyzeRequest) -> BatchAnalyzeResponse:
+    results = [_run_analysis(item) for item in payload.analyses]
+    return BatchAnalyzeResponse(results=results)
+
+
+@router.get("/context/{analysis_id}", response_model=AnalysisResult)
+def get_context(analysis_id: str) -> AnalysisResult:
+    result = analysis_store.get(analysis_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Analysis ID not found")
+    return result
+
+
+@router.get("/patterns/{instrument}", response_model=list[Pattern])
+def get_patterns(instrument: str) -> list[Pattern]:
+    # Try cache first
+    cached = get_latest_report_from_cache(instrument)
+    if cached is not None:
+        return cached.patterns_detected
+
+    # Fall back to in-memory store
+    result = latest_analysis_by_instrument.get(instrument)
+    if result is not None:
+        return result.patterns_detected
+
+    raise HTTPException(status_code=404, detail=f"Stock '{instrument}' is not available")
+
+
+@router.get("/context/instrument/{instrument}", response_model=AnalysisResult)
+def get_context_by_instrument(instrument: str) -> AnalysisResult:
+    # Try cache first
+    cached = get_latest_report_from_cache(instrument)
+    if cached is not None:
+        return cached
+
+    # Fall back to in-memory store
+    result = latest_analysis_by_instrument.get(instrument)
+    if result is not None:
+        return result
+
+    raise HTTPException(status_code=404, detail=f"Stock '{instrument}' is not available")
+
+
+@router.get("/candles/{instrument}", response_model=list[Candle])
+def get_candles(instrument: str, limit: int = 100) -> list[Candle]:
+    # Validate limit parameter
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=422, detail="Limit must be between 1 and 1000")
+    
+    instrument_upper = instrument.upper()
+    
+    # Step 1: Try Redis cache (fastest - ~1ms)
+    cached_candles = get_candles_from_cache(instrument_upper, limit)
+    if cached_candles:
+        return cached_candles
+    
+    # Step 2: Cache miss - fetch from database (~10-100ms)
+    db_candles = get_candles_from_db(instrument_upper, limit)
+    if not db_candles:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No candle data found for instrument '{instrument}'"
+        )
+    
+    # Step 3: Cache the database result for future requests
+    cache_candles(instrument_upper, db_candles)
+    
+    return db_candles
+
+
+@router.get("/financial-prices/{instrument}")
+def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
+    # Validate parameters
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=422, detail="Limit must be between 1 and 1000")
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="Offset must be non-negative")
+    
+    instrument_upper = instrument.upper()
+    
+    # Step 1: Try Redis cache (fastest - ~1ms)
+    cached_prices = get_prices_from_cache(instrument_upper, limit, offset)
+    if cached_prices:
+        return cached_prices
+    
+    # Step 2: Cache miss - fetch from database (~10-100ms)
+    prices = get_financial_prices(instrument_upper, limit, offset)
+    if not prices:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No price data found for instrument '{instrument}'"
+        )
+    
+    # Format response data
+    response_data = {
+        "instrument": instrument_upper,
+        "count": len(prices),
+        "limit": limit,
+        "offset": offset,
+        "data": [
+            {
+                "id": p.id,
+                "symbol": p.symbol,
+                "datetime": p.datetime.isoformat(),
+                "open": p.open,
+                "high": p.high,
+                "low": p.low,
+                "close": p.close,
+                "volume": p.volume,
+            }
+            for p in prices
+        ]
+    }
+    
+    # Step 3: Cache the result for future requests
+    cache_prices(instrument_upper, response_data)
+    
+    return response_data
+
+
+@router.get("/sample-candles", response_model=list[Candle])
+def sample_candles() -> list[Candle]:
+    return generate_sample_candles(50)
+
+
+@router.get("/ingestion/status")
+def ingestion_status() -> dict:
+    return periodic_ingestion_worker.status()
+
+
+@router.get("/kafka/status")
+def kafka_status() -> dict:
+    """Get Kafka consumer status"""
+    if not settings.kafka_enabled:
+        return {
+            "enabled": False,
+            "status": "disabled",
+            "message": "Kafka consumer is disabled"
+        }
+    
+    consumer_status = financial_price_consumer.status()
+    return {
+        "enabled": True,
+        "running": consumer_status["running"],
+        "messages_processed": consumer_status["messages_processed"],
+        "messages_failed": consumer_status["messages_failed"],
+        "last_error": consumer_status["last_error"],
+    }
+
+
+@router.get("/engine/status")
+def engine_status() -> dict:
+    return {
+        "service": settings.app_name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "pattern_engine_adapter": get_pattern_engine_status(),
+        "pattern_catalog": get_pattern_catalog(),
+        "max_patterns_for_context": settings.max_patterns_for_context,
+    }
+
+
+@router.post("/ingestion/run-now")
+async def ingestion_run_now() -> dict:
+    await periodic_ingestion_worker.run_once()
+    return {
+        "status": "ok",
+        "message": "Ingestion cycle completed",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }

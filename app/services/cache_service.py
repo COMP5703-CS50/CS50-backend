@@ -1,0 +1,163 @@
+import json
+import logging
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+from app.core.config import settings
+from app.models.schemas import Candle
+
+try:
+    from redis import Redis
+except ImportError:
+    Redis = None
+
+logger = logging.getLogger(__name__)
+
+# Redis client instance
+_redis_client: Optional[Redis] = None
+
+
+def _get_redis_client() -> Optional[Redis]:
+    global _redis_client
+    
+    if not settings.redis_enabled or Redis is None:
+        return None
+    
+    if _redis_client is not None:
+        return _redis_client
+    
+    try:
+        _redis_client = Redis.from_url(settings.redis_url, decode_responses=True)
+        _redis_client.ping()
+        logger.info("Redis cache connected")
+        return _redis_client
+    except Exception as exc:
+        logger.warning(f"Failed to connect to Redis: {exc}")
+        return None
+
+
+def _candles_cache_key(instrument: str, limit: int) -> str:
+    return f"safeguard:candles:{instrument.upper()}:limit_{limit}"
+
+
+def _prices_cache_key(instrument: str, limit: int, offset: int) -> str:
+    return f"safeguard:prices:{instrument.upper()}:limit_{limit}:offset_{offset}"
+
+
+def cache_candles(instrument: str, candles: list[Candle], ttl_seconds: int = 3600) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+    
+    try:
+        key = _candles_cache_key(instrument, len(candles))
+        
+        # Serialize candles to JSON
+        data = json.dumps([c.model_dump(mode="json") for c in candles])
+        
+        # Set with TTL
+        client.setex(key, ttl_seconds, data)
+        
+        logger.debug(f"Cached {len(candles)} candles for {instrument}")
+    except Exception as exc:
+        logger.warning(f"Failed to cache candles: {exc}")
+
+
+def get_candles_from_cache(instrument: str, limit: int) -> Optional[list[Candle]]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+    
+    try:
+        key = _candles_cache_key(instrument, limit)
+        data = client.get(key)
+        
+        if data is None:
+            logger.debug(f"Cache miss for {instrument} candles")
+            return None
+        
+        # Deserialize JSON to Candles
+        candles_data = json.loads(data)
+        candles = [Candle(**c) for c in candles_data]
+        
+        logger.debug(f"Cache hit for {instrument} - {len(candles)} candles")
+        return candles
+    except Exception as exc:
+        logger.warning(f"Failed to get candles from cache: {exc}")
+        return None
+
+
+def cache_prices(instrument: str, prices: dict, ttl_seconds: int = 3600) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+    
+    try:
+        # Use first price's limit and offset as key
+        limit = prices.get("limit", 100)
+        offset = prices.get("offset", 0)
+        key = _prices_cache_key(instrument, limit, offset)
+        
+        # Serialize to JSON
+        data = json.dumps(prices)
+        
+        # Set with TTL
+        client.setex(key, ttl_seconds, data)
+        
+        logger.debug(f"Cached prices for {instrument} (limit={limit}, offset={offset})")
+    except Exception as exc:
+        logger.warning(f"Failed to cache prices: {exc}")
+
+
+def get_prices_from_cache(instrument: str, limit: int, offset: int) -> Optional[dict]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+    
+    try:
+        key = _prices_cache_key(instrument, limit, offset)
+        data = client.get(key)
+        
+        if data is None:
+            logger.debug(f"Cache miss for {instrument} prices")
+            return None
+        
+        prices = json.loads(data)
+        logger.debug(f"Cache hit for {instrument} prices")
+        return prices
+    except Exception as exc:
+        logger.warning(f"Failed to get prices from cache: {exc}")
+        return None
+
+
+def clear_instrument_cache(instrument: str) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+    
+    try:
+        pattern = f"safeguard:*:{instrument.upper()}:*"
+        keys = client.keys(pattern)
+        
+        if keys:
+            client.delete(*keys)
+            logger.info(f"Cleared {len(keys)} cache entries for {instrument}")
+    except Exception as exc:
+        logger.warning(f"Failed to clear cache for {instrument}: {exc}")
+
+
+def clear_all_cache() -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+    
+    try:
+        pattern = "safeguard:*"
+        keys = client.keys(pattern)
+        
+        if keys:
+            client.delete(*keys)
+            logger.info(f"Cleared all {len(keys)} cache entries")
+    except Exception as exc:
+        logger.warning(f"Failed to clear all cache: {exc}")
+

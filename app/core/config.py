@@ -1,0 +1,65 @@
+from os import getenv
+from typing import Optional
+
+from pydantic import BaseModel
+
+
+def _get_bool_env(name: str, default: bool) -> bool:
+    value = getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _get_int_env(name: str, default: int) -> int:
+    value = getenv(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def _get_csv_env(name: str, default: list[str]) -> list[str]:
+    value = getenv(name)
+    if not value:
+        return default
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+class Settings(BaseModel):
+    app_name: str = "Safeguard AI Backend"
+    api_prefix: str = "/api/v1"
+    timeframe: str = "1H"
+    max_patterns_for_context: int = 5
+    # Scheduler configuration
+    scheduler_enabled: bool = _get_bool_env("SCHEDULER_ENABLED", False)
+    scheduler_interval_minutes: int = _get_int_env("SCHEDULER_INTERVAL_MINUTES", 5)
+    scheduler_use_sample_data: bool = _get_bool_env("SCHEDULER_USE_SAMPLE_DATA", True)
+    scheduler_sample_count: int = _get_int_env("SCHEDULER_SAMPLE_COUNT", 50)
+    scheduler_instruments: list[str] = _get_csv_env("SCHEDULER_INSTRUMENTS", ["AAPL", "MSFT"])
+    # API configuration
+    source_api_url: Optional[str] = getenv("SOURCE_API_URL")
+    source_api_timeout_seconds: int = _get_int_env("SOURCE_API_TIMEOUT_SECONDS", 10)
+    # Redis cache configuration
+    redis_enabled: bool = _get_bool_env("REDIS_ENABLED", True)
+    redis_url: str = getenv("REDIS_URL", "redis://localhost:6379/0")
+    redis_report_key_prefix: str = getenv("REDIS_REPORT_KEY_PREFIX", "dev:analysis:reports:24hr")
+    redis_report_window_seconds: int = _get_int_env("REDIS_REPORT_WINDOW_SECONDS", 86400)
+    # Pattern engine configuration
+    cs50_engine_enabled: bool = _get_bool_env("CS50_ENGINE_ENABLED", True)
+    cs50_engine_path: Optional[str] = getenv("CS50_ENGINE_PATH")
+    # Database configuration
+    database_url: str = getenv(
+        "DATABASE_URL",
+        "postgresql://postgres:password@localhost:5432/safeguard-ai"
+    )
+    # Kafka configuration
+    kafka_enabled: bool = _get_bool_env("KAFKA_ENABLED", False)
+    kafka_bootstrap_servers: str = getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+    kafka_topic: str = getenv("KAFKA_TOPIC", "financial-prices")
+    kafka_group_id: str = getenv("KAFKA_GROUP_ID", "safeguard-consumer")
+
+
+settings = Settings()

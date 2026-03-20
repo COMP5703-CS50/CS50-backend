@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    container_name: cs50_backend_app
+    env_file: .env
+    volumes:
+      - ./certs:/app/certs:ro
+    # --- ADD THESE FOR TESTING ---
+    tty: true           # Keeps the container "open" even if no script is running
+    stdin_open: true    # Allows you to interact with it
+    # -----------------------------
+    restart: unless-stopped

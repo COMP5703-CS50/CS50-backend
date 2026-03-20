@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+from typing import Dict, List, Optional, Union
+
+from pydantic import BaseModel, Field
+
+
+class PatternType(str, Enum):
+    CANDLESTICK = "candlestick"
+    CHART = "chart"
+    HARMONIC = "harmonic"
+
+
+class TechnicalContext(str, Enum):
+    POSITIVE = "positive"
+    NEUTRAL = "neutral"
+    NEGATIVE = "negative"
+
+
+class TrendDirection(str, Enum):
+    UPTREND = "uptrend"
+    DOWNTREND = "downtrend"
+    SIDEWAYS = "sideways"
+
+
+class Candle(BaseModel):
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: Optional[float] = None
+
+
+class Pattern(BaseModel):
+    name: str
+    type: PatternType
+    confidence: float = Field(ge=0, le=100)
+    start_time: datetime
+    end_time: datetime
+    trend_alignment: int = Field(ge=-1, le=1)
+    metadata: Dict[str, Union[float, str, int]] = Field(default_factory=dict)
+
+
+class TrendAnalysis(BaseModel):
+    pre_pattern: TrendDirection
+    post_pattern: TrendDirection
+
+
+class AnalyzeRequest(BaseModel):
+    instrument: str = Field(min_length=1)
+    timeframe: str = "1H"
+    candles: List[Candle] = Field(default_factory=list)
+    use_sample_data: bool = False
+    sample_count: int = Field(default=50, ge=20, le=500)
+
+
+class AnalysisResult(BaseModel):
+    analysis_id: str
+    instrument: str
+    timestamp: datetime
+    timeframe: str
+    technical_context: TechnicalContext
+    confidence: float = Field(ge=0, le=100)
+    patterns_detected: List[Pattern]
+    interpretation: str
+    trend_analysis: TrendAnalysis
+
+
+class BatchAnalyzeRequest(BaseModel):
+    analyses: List[AnalyzeRequest] = Field(min_length=1, max_length=100)
+
+
+class BatchAnalyzeResponse(BaseModel):
+    results: List[AnalysisResult]
