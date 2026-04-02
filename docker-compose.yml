@@ -30,7 +30,7 @@ services:
       - "6379:6379"
 
   postgres:
-    image: postgres:15
+    image: timescale/timescaledb:latest-pg18
     container_name: safeguard-ai-postgres
     environment:
       POSTGRES_DB: safeguard-ai
@@ -40,6 +40,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0

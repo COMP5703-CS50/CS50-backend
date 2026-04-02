@@ -75,3 +75,44 @@ class BatchAnalyzeRequest(BaseModel):
 
 class BatchAnalyzeResponse(BaseModel):
     results: List[AnalysisResult]
+
+
+class TrendInfo(BaseModel):
+    label: str
+    strength: Optional[float] = None
+
+
+class SignalInfo(BaseModel):
+    confirmed: bool
+    structure_detected: bool
+    confidence: float
+    confidence_breakdown: Dict[str, Union[float, str]] = Field(default_factory=dict)
+    confidence_metadata: Dict[str, Union[float, str]] = Field(default_factory=dict)
+
+
+class DetectedPatternResponse(BaseModel):
+    id: int
+    analysis_id: str
+    instrument: str
+    timeframe: str
+    detected_at: datetime
+    pattern: str
+    category: str
+    pattern_type: Optional[str] = None
+    window_start: int
+    window_end: int
+    confidence: float
+    confirmed: bool
+    structure_detected: bool
+    signal: SignalInfo
+    pre_trend: TrendInfo
+    post_trend: TrendInfo
+
+
+class DetectedPatternsListResponse(BaseModel):
+    instrument: str
+    category: str
+    lookback_days: int
+    count: int
+    patterns: List[DetectedPatternResponse]
+

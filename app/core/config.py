@@ -60,6 +60,10 @@ class Settings(BaseModel):
     kafka_bootstrap_servers: str = getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
     kafka_topic: str = getenv("KAFKA_TOPIC", "financial-prices")
     kafka_group_id: str = getenv("KAFKA_GROUP_ID", "safeguard-consumer")
+    # Pattern detection lookback periods (in days)
+    pattern_lookback_candlestick_days: int = _get_int_env("PATTERN_LOOKBACK_CANDLESTICK_DAYS", 1)
+    pattern_lookback_chart_days: int = _get_int_env("PATTERN_LOOKBACK_CHART_DAYS", 60)
+    pattern_lookback_harmonic_days: int = _get_int_env("PATTERN_LOOKBACK_HARMONIC_DAYS", 365)
 
 
 settings = Settings()

@@ -59,6 +59,10 @@ class FinancialPriceConsumer:
                 logger.warning(f"Invalid timestamp format: {data.get('timestamp')} - {exc}")
                 return False
 
+            stock_name = data.get("stock_name")
+            if stock_name is not None:
+                stock_name = str(stock_name).strip() or None
+
             # Insert into database
             insert_financial_price(
                 symbol=data["symbol"].upper(),
@@ -68,6 +72,7 @@ class FinancialPriceConsumer:
                 low_price=float(data["low"]),
                 close_price=float(data["close"]),
                 volume=int(data["volume"]),
+                stock_name=stock_name,
             )
 
             logger.debug(

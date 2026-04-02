@@ -1,0 +1,36 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, Column, DateTime, Float, Index, Integer, JSON, String
+
+from app.models.base import Base
+
+
+class DetectedPattern(Base):
+    __tablename__ = "detected_patterns"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    analysis_id = Column(String, nullable=False)
+    instrument = Column(String, nullable=False)
+    timeframe = Column(String, nullable=False)
+    detected_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    pattern = Column(String, nullable=False)
+    category = Column(String, nullable=False)
+    pattern_type = Column(String, nullable=True)
+
+    window_start = Column(Integer, nullable=False)
+    window_end = Column(Integer, nullable=False)
+    confidence = Column(Float, nullable=False)
+    confirmed = Column(Boolean, nullable=False, default=True)
+    structure_detected = Column(Boolean, nullable=False, default=True)
+
+    signal = Column(JSON, nullable=False, default=dict)
+    pre_trend = Column(JSON, nullable=False, default=dict)
+    post_trend = Column(JSON, nullable=False, default=dict)
+
+    __table_args__ = (
+        Index("idx_detected_patterns_instrument_detected_at", "instrument", "detected_at"),
+        Index("idx_detected_patterns_analysis_id", "analysis_id"),
+        Index("idx_detected_patterns_category", "category"),
+    )
+
