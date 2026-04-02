@@ -13,6 +13,7 @@ from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
 
 
+
 def run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
     candles = payload.candles
     if payload.use_sample_data:
@@ -53,5 +54,6 @@ def run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
 
     analysis_store[analysis_id] = result
     latest_analysis_by_instrument[payload.instrument] = result
+
     cache_analysis_report(result)
     return result

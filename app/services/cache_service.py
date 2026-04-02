@@ -44,6 +44,13 @@ def _prices_cache_key(instrument: str, limit: int, offset: int) -> str:
     return f"safeguard:prices:{instrument.upper()}:limit_{limit}:offset_{offset}"
 
 
+def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int) -> str:
+    return (
+        f"safeguard:patterns:{pattern_type.lower()}:"
+        f"{instrument.upper()}:lookback_{lookback_days}"
+    )
+
+
 def cache_candles(instrument: str, candles: list[Candle], ttl_seconds: int = 3600) -> None:
     client = _get_redis_client()
     if client is None:
@@ -112,6 +119,63 @@ def cache_prices(instrument: str, prices: dict, ttl_seconds: int = 3600) -> None
 def get_prices_from_cache(instrument: str, limit: int, offset: int) -> Optional[dict]:
     client = _get_redis_client()
     if client is None:
+        return None
+
+
+def cache_detected_patterns(
+    pattern_type: str,
+    instrument: str,
+    lookback_days: int,
+    payload: dict,
+    ttl_seconds: int = 900,
+) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+
+    try:
+        key = _patterns_cache_key(pattern_type, instrument, lookback_days)
+        client.setex(key, ttl_seconds, json.dumps(payload))
+        logger.debug(
+            "Cached detected patterns for %s (%s, %d days)",
+            instrument,
+            pattern_type,
+            lookback_days,
+        )
+    except Exception as exc:
+        logger.warning("Failed to cache detected patterns: %s", exc)
+
+
+def get_detected_patterns_from_cache(
+    pattern_type: str,
+    instrument: str,
+    lookback_days: int,
+) -> Optional[dict]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+
+    try:
+        key = _patterns_cache_key(pattern_type, instrument, lookback_days)
+        data = client.get(key)
+        if data is None:
+            logger.debug(
+                "Cache miss for detected patterns %s (%s, %d days)",
+                instrument,
+                pattern_type,
+                lookback_days,
+            )
+            return None
+
+        logger.debug(
+            "Cache hit for detected patterns %s (%s, %d days)",
+            instrument,
+            pattern_type,
+            lookback_days,
+        )
+        return json.loads(data)
+    except Exception as exc:
+        logger.warning("Failed to get detected patterns from cache: %s", exc)
         return None
     
     try:

@@ -11,6 +11,8 @@ from app.models.schemas import (
     BatchAnalyzeRequest,
     BatchAnalyzeResponse,
     Candle,
+    DetectedPatternResponse,
+    DetectedPatternsListResponse,
     Pattern,
 )
 from app.services.analysis_engine import run_analysis
@@ -19,13 +21,15 @@ from app.services.ingestion_worker import periodic_ingestion_worker
 from app.services.report_cache import get_latest_report_from_cache
 from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
-from app.services.database_service import get_candles_from_db, get_financial_prices
+from app.services.database_service import get_candles_from_db, get_financial_prices, get_detected_patterns
 from app.services.kafka_financial_consumer import financial_price_consumer
 from app.services.cache_service import (
     get_candles_from_cache,
     cache_candles,
     get_prices_from_cache,
     cache_prices,
+    get_detected_patterns_from_cache,
+    cache_detected_patterns,
 )
 
 router = APIRouter()
@@ -222,3 +226,101 @@ async def ingestion_run_now() -> dict:
         "message": "Ingestion cycle completed",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/patterns/{pattern_type}/{instrument}", response_model=DetectedPatternsListResponse)
+def get_detected_patterns_by_type(pattern_type: str, instrument: str) -> DetectedPatternsListResponse:
+    """
+    Retrieve detected patterns from the database.
+    
+    Pattern types: candlestick, chart, harmonic
+    Lookback periods are configurable via environment variables:
+    - PATTERN_LOOKBACK_CANDLESTICK_DAYS (default: 1)
+    - PATTERN_LOOKBACK_CHART_DAYS (default: 60)
+    - PATTERN_LOOKBACK_HARMONIC_DAYS (default: 365)
+    """
+    pattern_type_lower = pattern_type.lower()
+    
+    # Validate pattern type
+    valid_types = ["candlestick", "chart", "harmonic"]
+    if pattern_type_lower not in valid_types:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid pattern_type. Must be one of: {', '.join(valid_types)}",
+        )
+    
+    # Determine lookback days based on pattern type
+    if pattern_type_lower == "candlestick":
+        lookback_days = settings.pattern_lookback_candlestick_days
+    elif pattern_type_lower == "chart":
+        lookback_days = settings.pattern_lookback_chart_days
+    else:  # harmonic
+        lookback_days = settings.pattern_lookback_harmonic_days
+
+    instrument_upper = instrument.upper()
+
+    # Step 1: Try Redis cache first
+    cached_payload = get_detected_patterns_from_cache(
+        pattern_type=pattern_type_lower,
+        instrument=instrument_upper,
+        lookback_days=lookback_days,
+    )
+    if cached_payload is not None:
+        return DetectedPatternsListResponse.model_validate(cached_payload)
+
+    # Step 2: Cache miss -> fetch from database
+    patterns_db = get_detected_patterns(pattern_type_lower, instrument_upper)
+    
+    # Convert database records to response models
+    pattern_responses = [
+        DetectedPatternResponse(
+            id=p.id,
+            analysis_id=p.analysis_id,
+            instrument=p.instrument,
+            timeframe=p.timeframe,
+            detected_at=p.detected_at,
+            pattern=p.pattern,
+            category=p.category,
+            pattern_type=p.pattern_type,
+            window_start=p.window_start,
+            window_end=p.window_end,
+            confidence=p.confidence,
+            confirmed=p.confirmed,
+            structure_detected=p.structure_detected,
+            signal={
+                "confirmed": (p.signal or {}).get("confirmed", p.confirmed),
+                "structure_detected": (p.signal or {}).get("structure_detected", p.structure_detected),
+                "confidence": (p.signal or {}).get("confidence", p.confidence),
+                "confidence_breakdown": (p.signal or {}).get("confidence_breakdown", {}),
+                "confidence_metadata": (p.signal or {}).get("confidence_metadata", {}),
+            },
+            pre_trend={
+                "label": (p.pre_trend or {}).get("label", "sideways"),
+                "strength": (p.pre_trend or {}).get("strength"),
+            },
+            post_trend={
+                "label": (p.post_trend or {}).get("label", "sideways"),
+                "strength": (p.post_trend or {}).get("strength"),
+            },
+        )
+        for p in patterns_db
+    ]
+
+    response = DetectedPatternsListResponse(
+        instrument=instrument_upper,
+        category=pattern_type_lower,
+        lookback_days=lookback_days,
+        count=len(pattern_responses),
+        patterns=pattern_responses,
+    )
+
+    # Step 3: Cache response for subsequent reads
+    cache_detected_patterns(
+        pattern_type=pattern_type_lower,
+        instrument=instrument_upper,
+        lookback_days=lookback_days,
+        payload=response.model_dump(mode="json"),
+    )
+
+    return response
+
