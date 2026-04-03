@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -41,7 +41,7 @@ class Pattern(BaseModel):
     start_time: datetime
     end_time: datetime
     trend_alignment: int = Field(ge=-1, le=1)
-    metadata: Dict[str, Union[float, str, int]] = Field(default_factory=dict)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TrendAnalysis(BaseModel):
@@ -80,6 +80,7 @@ class BatchAnalyzeResponse(BaseModel):
 class TrendInfo(BaseModel):
     label: str
     strength: Optional[float] = None
+    realized_move_pct: Optional[float] = None
 
 
 class SignalInfo(BaseModel):

@@ -121,6 +121,21 @@ def get_prices_from_cache(instrument: str, limit: int, offset: int) -> Optional[
     if client is None:
         return None
 
+    try:
+        key = _prices_cache_key(instrument, limit, offset)
+        data = client.get(key)
+
+        if data is None:
+            logger.debug(f"Cache miss for {instrument} prices")
+            return None
+
+        prices = json.loads(data)
+        logger.debug(f"Cache hit for {instrument} prices")
+        return prices
+    except Exception as exc:
+        logger.warning(f"Failed to get prices from cache: {exc}")
+        return None
+
 
 def cache_detected_patterns(
     pattern_type: str,
@@ -176,21 +191,6 @@ def get_detected_patterns_from_cache(
         return json.loads(data)
     except Exception as exc:
         logger.warning("Failed to get detected patterns from cache: %s", exc)
-        return None
-    
-    try:
-        key = _prices_cache_key(instrument, limit, offset)
-        data = client.get(key)
-        
-        if data is None:
-            logger.debug(f"Cache miss for {instrument} prices")
-            return None
-        
-        prices = json.loads(data)
-        logger.debug(f"Cache hit for {instrument} prices")
-        return prices
-    except Exception as exc:
-        logger.warning(f"Failed to get prices from cache: {exc}")
         return None
 
 
