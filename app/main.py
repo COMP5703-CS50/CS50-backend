@@ -1,17 +1,36 @@
+import logging
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
 from app.api.routes import router as api_router
 from app.core.config import settings
+
+
+def _configure_logging() -> None:
+    level_name = settings.log_level.upper()
+    level = getattr(logging, level_name, logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        force=True,
+    )
+    logging.getLogger("uvicorn.error").setLevel(level)
+    logging.getLogger("uvicorn.access").setLevel(level)
+
+
+_configure_logging()
+
 from app.services.ingestion_worker import periodic_ingestion_worker
 from app.services.database_service import init_db
 from app.services.kafka_financial_consumer import financial_price_consumer
 
-load_dotenv()
 
 
 @asynccontextmanager

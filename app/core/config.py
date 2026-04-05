@@ -33,6 +33,8 @@ class Settings(BaseModel):
     api_prefix: str = "/api/v1"
     timeframe: str = "1H"
     max_patterns_for_context: int = 5
+    log_level: str = getenv("LOG_LEVEL", "DEBUG")
+
     # Scheduler configuration
     scheduler_enabled: bool = _get_bool_env("SCHEDULER_ENABLED", False)
     scheduler_interval_minutes: int = _get_int_env("SCHEDULER_INTERVAL_MINUTES", 5)
