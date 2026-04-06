@@ -74,7 +74,8 @@ class FinancialPriceConsumer:
             data = json.loads(msg_value)
             logger.debug("Decoded JSON payload keys=%s", sorted(data.keys()))
 
-            data["timestamp"] = data["datetime"]
+            if "timestamp" not in data and "datetime" in data:
+                data["timestamp"] = data["datetime"]
             logger.debug(
                 "Mapped datetime field to timestamp; symbol=%s, timestamp=%s",
                 data.get("symbol"),
@@ -96,7 +97,6 @@ class FinancialPriceConsumer:
                 return False
 
             # Parse timestamp — try both field names
-            ts_raw = data.get("datetime") or data.get("timestamp")
             try:
                 timestamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
             except (ValueError, KeyError) as exc:
@@ -112,11 +112,16 @@ class FinancialPriceConsumer:
             if stock_name is not None:
                 stock_name = str(stock_name).strip() or None
 
+            stock_exchange = data.get("stock_exchange")
+            if stock_exchange is not None:
+                stock_exchange = str(stock_exchange).strip() or None
+
             logger.debug(
-                "Validated message fields for symbol=%s at timestamp=%s; stock_name_present=%s",
+                "Validated message fields for symbol=%s at timestamp=%s; stock_name_present=%s stock_exchange_present=%s",
                 data["symbol"],
                 timestamp.isoformat(),
                 stock_name is not None,
+                stock_exchange is not None,
             )
 
             # Insert into database
@@ -138,6 +143,7 @@ class FinancialPriceConsumer:
                 close_price=float(data["close"]),
                 volume=int(data["volume"]),
                 stock_name=stock_name,
+                stock_exchange=stock_exchange,
             )
 
             clear_instrument_cache(data["symbol"].upper())

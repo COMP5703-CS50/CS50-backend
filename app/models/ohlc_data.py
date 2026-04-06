@@ -9,6 +9,7 @@ class OhlcData(Base):
     id = Column(Integer, Identity(), nullable=False)
     symbol = Column(String,primary_key=True, nullable=False)
     stock_name = Column(String, nullable=True)
+    stock_exchange = Column(String, nullable=True)
     ts = Column(TIMESTAMP(timezone=True), primary_key=True, nullable=False)
     open = Column(Float, nullable=False)
     high = Column(Float, nullable=False)

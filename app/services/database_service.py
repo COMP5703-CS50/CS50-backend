@@ -43,6 +43,7 @@ def insert_financial_price(
     close_price: float,
     volume: int,
     stock_name: Optional[str] = None,
+    stock_exchange: Optional[str] = None,
 ) -> Optional[OhlcData]:
     session = get_db_session()
     price: Optional[OhlcData] = None
@@ -56,6 +57,7 @@ def insert_financial_price(
         if existing:
             # Update existing record
             existing.stock_name = stock_name
+            existing.stock_exchange = stock_exchange
             existing.open = open_price
             existing.high = high_price
             existing.low = low_price
@@ -67,6 +69,7 @@ def insert_financial_price(
             price = OhlcData(
                 symbol=symbol,
                 stock_name=stock_name,
+                stock_exchange=stock_exchange,
                 ts=datetime_val,
                 open=open_price,
                 high=high_price,
@@ -274,5 +277,47 @@ def get_detected_patterns(
             "Error fetching detected patterns for %s (%s): %s", instrument, category, exc
         )
         return []
+    finally:
+        session.close()
+
+
+def search_stock(query: str) -> Optional[dict]:
+    """
+    Search for a stock by ticker symbol.
+    Returns stock information if found, None otherwise.
+    """
+    if not query:
+        return None
+    
+    session = get_db_session()
+    try:
+        symbol_upper = query.upper().strip()
+        
+        # Query for the stock by symbol, get the most recent record
+        stmt = (
+            select(OhlcData)
+            .where(OhlcData.symbol == symbol_upper)
+            .order_by(OhlcData.ts.desc())
+            .limit(1)
+        )
+        result = session.execute(stmt).scalars().first()
+        
+        if result is None:
+            logger.debug(f"Stock search: {symbol_upper} not found")
+            return None
+        
+        # Return stock information
+        stock_info = {
+            "ticker": result.symbol,
+            "companyName": result.stock_name or symbol_upper,
+            "exchange": result.stock_exchange or "UNKNOWN",
+            "isValid": True,
+        }
+        
+        logger.debug(f"Stock search: Found {symbol_upper} - {result.stock_name}")
+        return stock_info
+    except Exception as exc:
+        logger.error(f"Error searching for stock {query}: {exc}")
+        return None
     finally:
         session.close()

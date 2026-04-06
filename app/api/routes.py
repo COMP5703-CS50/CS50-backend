@@ -14,6 +14,7 @@ from app.models.schemas import (
     DetectedPatternResponse,
     DetectedPatternsListResponse,
     Pattern,
+    StockSearchResponse,
 )
 from app.services.analysis_engine import run_analysis
 from app.services.pattern_engine_adapter import get_pattern_catalog, get_pattern_engine_status
@@ -21,7 +22,7 @@ from app.services.ingestion_worker import periodic_ingestion_worker
 from app.services.report_cache import get_latest_report_from_cache
 from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
-from app.services.database_service import get_candles_from_db, get_financial_prices, get_detected_patterns
+from app.services.database_service import get_candles_from_db, get_financial_prices, get_detected_patterns, search_stock
 from app.services.kafka_financial_consumer import financial_price_consumer
 from app.services.cache_service import (
     get_candles_from_cache,
@@ -49,6 +50,47 @@ def health_check() -> dict:
         "service": settings.app_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/stocks/search", response_model=StockSearchResponse)
+def search_stock_endpoint(query: str) -> StockSearchResponse:
+    """
+    Search for a stock by ticker symbol.
+    
+    Query parameters:
+    - query: Stock ticker symbol (e.g., "AAPL")
+    
+    Returns:
+    - StockSearchResponse with ticker, companyName, exchange, and isValid fields
+    
+    Example: GET /api/stocks/search?query=AAPL
+    """
+    # Validate query parameter
+    if not query or not query.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Query parameter is required and cannot be empty"
+        )
+    
+    # Search for the stock
+    result = search_stock(query)
+    
+    if result is None:
+        # Stock not found in database
+        return StockSearchResponse(
+            ticker=query.upper().strip(),
+            companyName="Unknown",
+            exchange="UNKNOWN",
+            isValid=False
+        )
+    
+    # Return found stock information
+    return StockSearchResponse(
+        ticker=result["ticker"],
+        companyName=result["companyName"],
+        exchange=result["exchange"],
+        isValid=result["isValid"]
+    )
 
 
 @router.post("/analyze", response_model=AnalysisResult)
@@ -160,7 +202,9 @@ def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
             {
                 "id": p.id,
                 "symbol": p.symbol,
-                "datetime": p.datetime.isoformat(),
+                "stock_name": p.stock_name,
+                "stock_exchange": p.stock_exchange,
+                "datetime": p.ts.isoformat(),
                 "open": p.open,
                 "high": p.high,
                 "low": p.low,
