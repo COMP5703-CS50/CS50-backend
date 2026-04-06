@@ -193,12 +193,13 @@ def insert_detected_patterns(
             }
 
             pre_trend_payload = {
-                "label": pre_trend.value,
+                "label": pattern.metadata.get("pretrend_label") or pre_trend.value,
                 "strength": pattern.metadata.get("pretrend_strength"),
             }
             post_trend_payload = {
-                "label": post_trend.value,
+                "label": pattern.metadata.get("posttrend_label") or post_trend.value,
                 "strength": pattern.metadata.get("posttrend_strength"),
+                "realized_move_pct": pattern.metadata.get("realized_move_pct"),
             }
 
             rows.append(

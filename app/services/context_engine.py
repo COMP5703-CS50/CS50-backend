@@ -1,31 +1,16 @@
 from __future__ import annotations
 
+import math
 from statistics import mean
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from app.models.schemas import Pattern, TechnicalContext
+from app.models.schemas import Pattern, PatternType, TechnicalContext, TrendDirection
 
 
-PATTERN_WEIGHTS: Dict[str, float] = {
-    "Bullish Engulfing": 1.1,
-    "Bearish Engulfing": 1.1,
-    "Hammer": 1.0,
-    "Doji": 0.7,
-    "Morning Star": 1.1,
-    "Evening Star": 1.1,
-    "Shooting Star": 1.0,
-    "Double Top": 1.2,
-    "Double Bottom": 1.2,
-    "Ascending Triangle": 1.15,
-    "Descending Triangle": 1.15,
-    "Symmetrical Triangle": 1.0,
-    "Flag": 1.0,
-    "Head And Shoulders": 1.2,
-    "Bat": 1.0,
-    "Butterfly": 1.0,
-    "Crab": 1.0,
-    "Gartley": 1.0,
-}
+# Harmonic patterns that signal bullish reversal at point D
+_BULLISH_HARMONIC_HINTS = ("Gartley", "Bat", "Cypher")
+# Harmonic patterns that signal bearish reversal / extension at point D
+_BEARISH_HARMONIC_HINTS = ("Butterfly", "Crab", "Shark")
 
 POSITIVE_NAME_HINTS = (
     "Bullish",
@@ -33,6 +18,7 @@ POSITIVE_NAME_HINTS = (
     "Morning Star",
     "Ascending Triangle",
     "Hammer",
+    "Inverted Hammer",
 )
 
 NEGATIVE_NAME_HINTS = (
@@ -54,32 +40,67 @@ def _normalize(value: float, lower: float, upper: float) -> float:
 def _direction_multiplier(p: Pattern) -> float:
     if p.trend_alignment in (-1, 1):
         return float(p.trend_alignment)
-
     if any(hint in p.name for hint in POSITIVE_NAME_HINTS):
         return 1.0
     if any(hint in p.name for hint in NEGATIVE_NAME_HINTS):
         return -1.0
+    if any(p.name == h for h in _BULLISH_HARMONIC_HINTS):
+        return 1.0
+    if any(p.name == h for h in _BEARISH_HARMONIC_HINTS):
+        return -1.0
     return 0.0
 
 
-def classify_context(patterns: List[Pattern], max_patterns: int = 5) -> tuple[TechnicalContext, float]:
+def _score_bucket(patterns: List[Pattern], max_patterns: int) -> float:
+    if not patterns:
+        return 0.0
+    recent = patterns[:max_patterns]
+    score = 0.0
+    for p in recent:
+        score += (p.confidence / 100.0) * _direction_multiplier(p)
+    return score
+
+
+_PRE_TREND_SCORE: Dict[str, float] = {
+    TrendDirection.UPTREND.value: 1.0,
+    TrendDirection.DOWNTREND.value: -1.0,
+    TrendDirection.SIDEWAYS.value: 0.0,
+}
+
+
+def classify_context(
+    patterns: List[Pattern],
+    max_patterns: int = 5,
+    pre_trend: Optional[TrendDirection] = None,
+) -> tuple[TechnicalContext, float]:
+    """
+    Buckets: s=candlestick, m=chart, l=harmonic
+    long_score  = 0.5*l + 0.3*m + 0.2*s
+    short_score = 0.5*s + 0.3*m + 0.2*l
+    final = ceil((long_score + short_score) / 2) + pre_trend nudge
+    """
     if not patterns:
         return TechnicalContext.NEUTRAL, 50.0
 
-    recent = patterns[:max_patterns]
+    short_patterns  = [p for p in patterns if p.type == PatternType.CANDLESTICK]
+    medium_patterns = [p for p in patterns if p.type == PatternType.CHART]
+    long_patterns   = [p for p in patterns if p.type == PatternType.HARMONIC]
 
-    score = 0.0
-    confidence_points = []
+    s = _score_bucket(short_patterns,  max_patterns)
+    m = _score_bucket(medium_patterns, max_patterns)
+    l = _score_bucket(long_patterns,   max_patterns)
 
-    for p in recent:
-        weight = PATTERN_WEIGHTS.get(p.name, 0.8)
-        direction_multiplier = _direction_multiplier(p)
-        confidence = p.confidence / 100.0
-        score += weight * confidence * direction_multiplier
-        confidence_points.append(p.confidence)
+    long_score  = 0.5 * l + 0.3 * m + 0.2 * s
+    short_score = 0.5 * s + 0.3 * m + 0.2 * l
 
-    normalized = _normalize(score, -5.0, 5.0)
-    context_confidence = round(mean(confidence_points), 2)
+    raw = (long_score + short_score) / 2.0
+
+    if pre_trend is not None:
+        raw += _PRE_TREND_SCORE.get(pre_trend.value, 0.0) * 0.5
+
+    final_score = math.ceil(raw)
+    normalized = _normalize(float(final_score), -5.0, 5.0)
+    context_confidence = round(mean(p.confidence for p in patterns), 2)
 
     if normalized > 0.6:
         return TechnicalContext.POSITIVE, context_confidence

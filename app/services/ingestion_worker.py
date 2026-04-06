@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.models.schemas import AnalyzeRequest, Candle
 from app.services.analysis_engine import run_analysis
+from app.services.database_service import get_candles_from_db, delete_old_prices
 from app.services.sample_data import generate_sample_candles
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,10 @@ class PeriodicIngestionWorker:
                 use_sample_data=False,
             )
             run_analysis(request)
+            try:
+                delete_old_prices(instrument)
+            except Exception as exc:
+                logger.warning("delete_old_prices failed for %s: %s", instrument, exc)
 
         self.last_success_at = datetime.now(timezone.utc)
         self.last_error = None
@@ -87,18 +92,33 @@ class PeriodicIngestionWorker:
             await asyncio.sleep(max(settings.scheduler_interval_minutes, 1) * 60)
 
     async def _get_candles(self, instrument: str) -> list[Candle]:
-        if settings.scheduler_use_sample_data or not settings.source_api_url:
-            return generate_sample_candles(settings.scheduler_sample_count)
+        # Priority 1: live data already ingested into DB via Kafka
+        if not settings.scheduler_use_sample_data:
+            try:
+                db_candles = await asyncio.to_thread(
+                    get_candles_from_db, instrument, settings.scheduler_sample_count
+                )
+                if len(db_candles) >= 20:
+                    logger.debug(
+                        "Using %d candles from DB for %s", len(db_candles), instrument
+                    )
+                    return db_candles
+            except Exception as exc:
+                logger.warning("DB candle fetch failed for %s: %s", instrument, exc)
 
-        try:
-            return await asyncio.to_thread(self._fetch_candles_from_api, instrument)
-        except Exception as exc:
-            logger.warning(
-                "Failed to fetch candles from API for %s. Falling back to sample data. Error: %s",
-                instrument,
-                exc,
-            )
-            return generate_sample_candles(settings.scheduler_sample_count)
+        # Priority 2: external API
+        if not settings.scheduler_use_sample_data and settings.source_api_url:
+            try:
+                return await asyncio.to_thread(self._fetch_candles_from_api, instrument)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch candles from API for %s. Falling back to sample data. Error: %s",
+                    instrument,
+                    exc,
+                )
+
+        # Priority 3: sample data fallback
+        return generate_sample_candles(settings.scheduler_sample_count)
 
     def _fetch_candles_from_api(self, instrument: str) -> list[Candle]:
         query = urlencode(

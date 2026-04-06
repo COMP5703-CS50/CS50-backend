@@ -8,6 +8,7 @@ from confluent_kafka import Consumer, KafkaError
 
 from app.core.config import settings
 from app.services.database_service import insert_financial_price
+from app.services.cache_service import clear_instrument_cache
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +81,8 @@ class FinancialPriceConsumer:
                 data.get("timestamp"),
             )
 
-            # Validate required fields
-            required_fields = {"symbol", "timestamp", "open", "high", "low", "close", "volume"}
+            # Validate required fields (accept 'datetime' or 'timestamp')
+            required_fields = {"symbol", "open", "high", "low", "close", "volume"}
             if not required_fields.issubset(data.keys()):
                 missing_fields = sorted(required_fields.difference(data.keys()))
                 logger.warning(
@@ -90,8 +91,12 @@ class FinancialPriceConsumer:
                     sorted(data.keys()),
                 )
                 return False
+            if "timestamp" not in data and "datetime" not in data:
+                logger.warning(f"Message missing timestamp/datetime field: {data}")
+                return False
 
-            # Parse timestamp
+            # Parse timestamp — try both field names
+            ts_raw = data.get("datetime") or data.get("timestamp")
             try:
                 timestamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
             except (ValueError, KeyError) as exc:
@@ -134,6 +139,8 @@ class FinancialPriceConsumer:
                 volume=int(data["volume"]),
                 stock_name=stock_name,
             )
+
+            clear_instrument_cache(data["symbol"].upper())
 
             logger.debug(
                 "Processed financial price for symbol=%s at timestamp=%s",

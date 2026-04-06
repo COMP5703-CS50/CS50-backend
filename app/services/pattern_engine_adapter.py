@@ -242,8 +242,7 @@ def detect_patterns_from_adapter(candles: list[Candle]) -> list[Pattern]:
         if "Dummy" in class_name:
             continue
 
-        key = _normalize_class_name(class_name)
-        window_size = windows.get(key, _CATEGORY_DEFAULT_WINDOWS.get(category, 20))
+        window_size = windows.get(class_name, _CATEGORY_DEFAULT_WINDOWS.get(category, 20))
 
         required = _PRE_TREND_WINDOW + window_size + _POST_TREND_WINDOW
         if total < required:
@@ -256,13 +255,40 @@ def detect_patterns_from_adapter(candles: list[Candle]) -> list[Pattern]:
 
         window_df = df.iloc[start:end].reset_index(drop=True)
 
+        # Pre-trend slice (candles immediately before the pattern window)
+        pre_start = max(0, start - _PRE_TREND_WINDOW)
+        pre_df = df.iloc[pre_start:start].reset_index(drop=True)
+
+        # Post-trend slice (candles immediately after the pattern window)
+        post_end = min(total, end + _POST_TREND_WINDOW)
+        post_df = df.iloc[end:post_end].reset_index(drop=True)
+
+        pre_trend_dict: dict | None = None
+        post_trend_dict: dict | None = None
         try:
-            result = pattern.execute(window_df)
+            from stock_analysis.trendanalysis import TrendAnalysis as _TrendAnalysis
+            _ta = _TrendAnalysis()
+            if not pre_df.empty:
+                pre_trend_dict = _ta.pre_trend_analysis(pre_df)
+        except Exception as exc:
+            logger.debug("TrendAnalysis unavailable: %s", exc)
+
+        try:
+            result = pattern.execute(window_df, pre_trend=pre_trend_dict)
         except Exception:
             continue
 
         if not result.confirmed:
             continue
+
+        try:
+            from stock_analysis.trendanalysis import TrendAnalysis as _TrendAnalysis
+            _ta = _TrendAnalysis()
+            if not post_df.empty:
+                signal_dict = {"confirmed": result.confirmed, "confidence": result.confidence}
+                post_trend_dict = _ta.post_trend_analysis(post_df, signal=signal_dict)
+        except Exception as exc:
+            logger.debug("Post TrendAnalysis unavailable: %s", exc)
 
         readable_name = _humanize_name(class_name)
         start_time = candles[start].timestamp
@@ -282,6 +308,11 @@ def detect_patterns_from_adapter(candles: list[Candle]) -> list[Pattern]:
                     "window_end": int(end),
                     "window_size": int(window_size),
                     "category": category,
+                    "pretrend_label": pre_trend_dict.get("label") if pre_trend_dict else None,
+                    "pretrend_strength": pre_trend_dict.get("strength") if pre_trend_dict else None,
+                    "posttrend_label": post_trend_dict.get("label") if post_trend_dict else None,
+                    "posttrend_strength": post_trend_dict.get("strength") if post_trend_dict else None,
+                    "realized_move_pct": post_trend_dict.get("realized_move_pct") if post_trend_dict else None,
                 },
             )
         )
