@@ -66,6 +66,14 @@ class Settings(BaseModel):
     pattern_lookback_candlestick_days: int = _get_int_env("PATTERN_LOOKBACK_CANDLESTICK_DAYS", 1)
     pattern_lookback_chart_days: int = _get_int_env("PATTERN_LOOKBACK_CHART_DAYS", 60)
     pattern_lookback_harmonic_days: int = _get_int_env("PATTERN_LOOKBACK_HARMONIC_DAYS", 365)
+    # JWT / Authentication (local dev tokens)
+    jwt_secret_key: str = getenv("JWT_SECRET_KEY", "change-me-in-production")
+    jwt_algorithm: str = getenv("JWT_ALGORITHM", "HS256")
+    access_token_expire_minutes: int = _get_int_env("ACCESS_TOKEN_EXPIRE_MINUTES", 1440)
+    # AWS Cognito (production auth)
+    cognito_region: str = getenv("COGNITO_REGION", "ap-southeast-2")
+    cognito_user_pool_id: str = getenv("COGNITO_USER_POOL_ID", "")
+    cognito_client_id: str = getenv("COGNITO_CLIENT_ID", "")
 
 
 settings = Settings()

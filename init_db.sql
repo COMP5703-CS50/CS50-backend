@@ -45,3 +45,13 @@ CREATE INDEX IF NOT EXISTS idx_detected_patterns_analysis_id
 CREATE INDEX IF NOT EXISTS idx_detected_patterns_category
     ON public.detected_patterns (category);
 
+
+CREATE TABLE IF NOT EXISTS public.users (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    hashed_password TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email);

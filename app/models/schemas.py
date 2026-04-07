@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -117,3 +117,85 @@ class DetectedPatternsListResponse(BaseModel):
     count: int
     patterns: List[DetectedPatternResponse]
 
+
+# ---------------------------------------------------------------------------
+# Frontend API contract schemas
+# ---------------------------------------------------------------------------
+
+class ModeEnum(str, Enum):
+    SHORT = "short"
+    MEDIUM = "medium"
+    LONG = "long"
+
+
+class FrontendCandle(BaseModel):
+    """Candle object returned to the frontend (no volume field)."""
+
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+class OverlayItem(BaseModel):
+    """Overlay object that highlights a detected pattern on the chart."""
+
+    startIndex: int
+    endIndex: int
+    points: List[float]
+    label: str
+    confidence: float
+
+
+class StockAnalysisResponse(BaseModel):
+    """Response for GET /api/stocks/{ticker}/analysis."""
+
+    ticker: str
+    companyName: str
+    mode: ModeEnum
+    patternName: List[str]
+    confidenceScore: List[float]
+    technicalContextScore: float
+    trend: str
+    interpretation: str
+    candles: List[FrontendCandle]
+    overlay: List[OverlayItem]
+
+
+class PopularStockItem(BaseModel):
+    """Single item returned by GET /api/stocks/popular."""
+
+    ticker: str
+    companyName: str
+    dailyChange: float
+
+
+class SearchResultResponse(BaseModel):
+    """Response for GET /api/stocks/search."""
+
+    ticker: str
+    companyName: str
+    exchange: str
+    isValid: bool
+
+
+class UserProfileResponse(BaseModel):
+    """Response for GET /api/me."""
+
+    name: str
+
+
+class RegisterRequest(BaseModel):
+    """Request body for POST /api/auth/register."""
+
+    name: str = Field(min_length=1)
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=6)
+
+
+class TokenResponse(BaseModel):
+    """JWT token response."""
+
+    access_token: str
+    token_type: str = "bearer"

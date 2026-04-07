@@ -17,6 +17,11 @@ services:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - KAFKA_TOPIC=financial-prices
       - KAFKA_GROUP_ID=safeguard-consumer
+      - COGNITO_REGION=ap-southeast-2
+      - COGNITO_USER_POOL_ID=ap-southeast-2_2T8FIQjdI
+      - COGNITO_CLIENT_ID=5k854jhjc38pfao09p4rhghp5h
+    volumes:
+      - ../CS50-analysis-main:/app/CS50-analysis-main:ro
     depends_on:
       - redis
       - postgres
