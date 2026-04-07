@@ -117,3 +117,10 @@ class DetectedPatternsListResponse(BaseModel):
     count: int
     patterns: List[DetectedPatternResponse]
 
+
+class StockSearchResponse(BaseModel):
+    ticker: str
+    companyName: str
+    exchange: str
+    isValid: bool
+
