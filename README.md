@@ -1,10 +1,27 @@
 # Safeguard AI Backend
 
-FastAPI backend for technical pattern detection and market context classification.
+FastAPI backend for technical pattern detection, market context classification, and frontend API contract.
 
 The service can run in two modes:
 - **On-demand API mode**: analyze candles when `/analyze` is called.
 - **Low-latency scheduled mode**: fetch/analyze/store every 5 minutes so API consumers can read precomputed results quickly.
+
+---
+
+## What's new in `feat/api-contract-cognito-cs50`
+
+- **Frontend API contract** — 4 new endpoints under `/api/` for the React frontend:
+  - `GET /api/me` — user profile
+  - `GET /api/stocks/popular` — popular stocks with price and daily change
+  - `GET /api/stocks/search` — search stocks by ticker or name
+  - `GET /api/stocks/{ticker}/analysis` — OHLC candles + detected patterns for a ticker
+- **Auth endpoints** — `POST /api/auth/login` and `POST /api/auth/register`
+- **Dual-mode JWT authentication** — verifies both:
+  - Local HS256 tokens (dev/testing)
+  - AWS Cognito RS256 tokens (production, verified via JWKS)
+- **User model** — `users` table added to Postgres via `init_db.sql`
+- **CS50 analysis engine wired into Docker** — `CS50-analysis-main` is now volume-mounted into the container so all 37 patterns (candlestick, chart, harmonic) are available at runtime
+- **`scikit-learn` + `joblib`** added as dependencies for the CS50 harmonic confidence models
 
 ---
 
@@ -227,35 +244,36 @@ This section explains what each backend file does and how files connect.
 
 ## API Endpoints
 
-- `POST /api/v1/analyze`  
-   Analyze one instrument payload.
+### Internal engine routes (`/api/v1/`)
 
-- `POST /api/v1/batch`  
-   Analyze multiple instruments in a single request.
+- `POST /api/v1/analyze` — Analyze one instrument payload.
+- `POST /api/v1/batch` — Analyze multiple instruments in a single request.
+- `GET /api/v1/context/{analysis_id}` — Fetch one previous analysis result by id.
+- `GET /api/v1/context/instrument/{instrument}` — Fetch latest analysis by instrument with cache-first lookup.
+- `GET /api/v1/patterns/{instrument}` — Fetch latest detected patterns for an instrument.
+- `GET /api/v1/patterns/{pattern_type}/{instrument}` — Fetch patterns by type (`candlestick`, `chart`, `harmonic`).
+- `GET /api/v1/candles/{instrument}` — Fetch OHLC candles from DB (Redis cache first).
+- `GET /api/v1/financial-prices/{instrument}` — Fetch raw price data.
+- `GET /api/v1/sample-candles` — Generate sample candles for quick testing.
+- `GET /api/v1/ingestion/status` — View scheduler state, last run/success timestamps, and latest error.
+- `GET /api/v1/engine/status` — View analysis engine wiring status (CS50 adapter, pattern catalog).
+- `GET /api/v1/kafka/status` — View Kafka consumer status.
+- `POST /api/v1/ingestion/run-now` — Trigger one ingestion cycle immediately.
+- `GET /api/v1/health` — Health probe endpoint.
 
-- `GET /api/v1/context/{analysis_id}`  
-   Fetch one previous analysis result by id.
+### Auth routes (`/api/auth/`)
 
-- `GET /api/v1/context/instrument/{instrument}`
-   Fetch latest analysis by instrument with cache-first lookup.
+- `POST /api/auth/register` — Register a new user, returns JWT.
+- `POST /api/auth/login` — Login with email + password, returns JWT.
 
-- `GET /api/v1/patterns/{instrument}`  
-   Fetch latest detected patterns for an instrument (Redis cache first, DB/store fallback).
+### Frontend contract routes (`/api/`)
 
-- `GET /api/v1/sample-candles`  
-   Generate sample candles for quick testing.
+All routes require `Authorization: Bearer <token>` (Cognito idToken or local JWT).
 
-- `GET /api/v1/ingestion/status`  
-   View scheduler state, last run/success timestamps, and latest error.
-
-- `GET /api/v1/engine/status`
-   View analysis engine wiring status (including CS50 adapter compatibility/path checks and loaded pattern catalog).
-
-- `POST /api/v1/ingestion/run-now`  
-   Trigger one ingestion cycle immediately.
-
-- `GET /api/v1/health`  
-   Health probe endpoint.
+- `GET /api/me` — Returns the authenticated user's name and email.
+- `GET /api/stocks/popular` — Returns AAPL, TSLA, NVDA, AMZN with price and daily change.
+- `GET /api/stocks/search?query=<q>` — Search stocks by ticker or company name.
+- `GET /api/stocks/{ticker}/analysis?mode=short|medium|long` — Returns OHLC candles + detected patterns for a ticker.
 
 ---
 
