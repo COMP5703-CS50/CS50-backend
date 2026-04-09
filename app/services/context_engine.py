@@ -72,15 +72,9 @@ def classify_context(
     patterns: List[Pattern],
     max_patterns: int = 5,
     pre_trend: Optional[TrendDirection] = None,
-) -> tuple[TechnicalContext, float]:
-    """
-    Buckets: s=candlestick, m=chart, l=harmonic
-    long_score  = 0.5*l + 0.3*m + 0.2*s
-    short_score = 0.5*s + 0.3*m + 0.2*l
-    final = ceil((long_score + short_score) / 2) + pre_trend nudge
-    """
+) -> tuple[TechnicalContext, float, float, float, float]:
     if not patterns:
-        return TechnicalContext.NEUTRAL, 50.0
+        return TechnicalContext.NEUTRAL, 50.0, 0.0, 0.0, 0.0
 
     short_patterns  = [p for p in patterns if p.type == PatternType.CANDLESTICK]
     medium_patterns = [p for p in patterns if p.type == PatternType.CHART]
@@ -103,7 +97,7 @@ def classify_context(
     context_confidence = round(mean(p.confidence for p in patterns), 2)
 
     if normalized > 0.6:
-        return TechnicalContext.POSITIVE, context_confidence
+        return TechnicalContext.POSITIVE, context_confidence, round(s, 4), round(m, 4), round(l, 4)
     if normalized < 0.4:
-        return TechnicalContext.NEGATIVE, context_confidence
-    return TechnicalContext.NEUTRAL, context_confidence
+        return TechnicalContext.NEGATIVE, context_confidence, round(s, 4), round(m, 4), round(l, 4)
+    return TechnicalContext.NEUTRAL, context_confidence, round(s, 4), round(m, 4), round(l, 4)

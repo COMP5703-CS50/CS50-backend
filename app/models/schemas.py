@@ -117,19 +117,15 @@ class DetectedPatternsListResponse(BaseModel):
     count: int
     patterns: List[DetectedPatternResponse]
 
-
-# ---------------------------------------------------------------------------
 # Frontend API contract schemas
-# ---------------------------------------------------------------------------
 
 class ModeEnum(str, Enum):
-    SHORT = "short"
-    MEDIUM = "medium"
-    LONG = "long"
+    CANDLESTICK = "candlestick"
+    CHART = "chart"
+    HARMONIC = "harmonic"
 
 
 class FrontendCandle(BaseModel):
-    """Candle object returned to the frontend (no volume field)."""
 
     timestamp: datetime
     open: float
@@ -139,7 +135,6 @@ class FrontendCandle(BaseModel):
 
 
 class OverlayItem(BaseModel):
-    """Overlay object that highlights a detected pattern on the chart."""
 
     startIndex: int
     endIndex: int
@@ -149,14 +144,16 @@ class OverlayItem(BaseModel):
 
 
 class StockAnalysisResponse(BaseModel):
-    """Response for GET /api/stocks/{ticker}/analysis."""
 
     ticker: str
     companyName: str
-    mode: ModeEnum
+    pattern_type: ModeEnum
     patternName: List[str]
     confidenceScore: List[float]
     technicalContextScore: float
+    shortScore: float
+    mediumScore: float
+    longScore: float
     trend: str
     interpretation: str
     candles: List[FrontendCandle]
@@ -164,7 +161,6 @@ class StockAnalysisResponse(BaseModel):
 
 
 class PopularStockItem(BaseModel):
-    """Single item returned by GET /api/stocks/popular."""
 
     ticker: str
     companyName: str
@@ -172,7 +168,6 @@ class PopularStockItem(BaseModel):
 
 
 class SearchResultResponse(BaseModel):
-    """Response for GET /api/stocks/search."""
 
     ticker: str
     companyName: str
@@ -181,13 +176,11 @@ class SearchResultResponse(BaseModel):
 
 
 class UserProfileResponse(BaseModel):
-    """Response for GET /api/me."""
 
     name: str
 
 
 class RegisterRequest(BaseModel):
-    """Request body for POST /api/auth/register."""
 
     name: str = Field(min_length=1)
     email: str = Field(min_length=3)
@@ -195,7 +188,6 @@ class RegisterRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """JWT token response."""
 
     access_token: str
     token_type: str = "bearer"

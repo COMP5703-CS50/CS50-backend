@@ -11,7 +11,6 @@ logger = logging.getLogger(__name__)
 
 
 def get_user_by_email(email: str) -> User | None:
-    """Return the User with the given *email*, or ``None`` if not found."""
     session = get_db_session()
     try:
         return session.query(User).filter(User.email == email).first()
@@ -23,10 +22,6 @@ def get_user_by_email(email: str) -> User | None:
 
 
 def create_user(name: str, email: str, hashed_password: str) -> User:
-    """Insert a new User row and return the persisted object.
-
-    Raises ``ValueError`` if the email is already registered.
-    """
     session = get_db_session()
     try:
         user = User(name=name, email=email, hashed_password=hashed_password)

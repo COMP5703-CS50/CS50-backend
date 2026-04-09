@@ -12,6 +12,7 @@ from app.models.schemas import (
     StockAnalysisResponse,
     UserProfileResponse,
 )
+
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, search_stocks
 from app.services.user_service import get_user_by_email
 
@@ -20,11 +21,7 @@ router = APIRouter()
 # Shorthand for the auth dependency used on every protected endpoint
 _Auth = Annotated[dict, Depends(get_current_user_claims)]
 
-
-# ---------------------------------------------------------------------------
 # GET /api/stocks/{ticker}/analysis?mode=short|medium|long
-# ---------------------------------------------------------------------------
-
 
 @router.get(
     "/stocks/{ticker}/analysis",
@@ -37,21 +34,15 @@ _Auth = Annotated[dict, Depends(get_current_user_claims)]
 )
 def stock_analysis(
     ticker: str,
-    mode: ModeEnum = Query(default=ModeEnum.SHORT, description="Analysis timeframe"),
+    pattern_type: ModeEnum = Query(default=ModeEnum.CANDLESTICK, description="Pattern type: candlestick, chart or harmonic"),
     _current_user: _Auth = None,
 ) -> StockAnalysisResponse:
-    """Return candlestick data, detected patterns, overlays, and technical context
-    for the given *ticker* and *mode* (short / medium / long)."""
     try:
-        return get_stock_analysis(ticker, mode.value)
+        return get_stock_analysis(ticker, pattern_type.value)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-
-# ---------------------------------------------------------------------------
 # GET /api/stocks/popular
-# ---------------------------------------------------------------------------
-
 
 @router.get(
     "/stocks/popular",
@@ -69,11 +60,7 @@ def popular_stocks(_current_user: _Auth = None) -> list[PopularStockItem]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-
-# ---------------------------------------------------------------------------
 # GET /api/stocks/search?query=AAPL
-# ---------------------------------------------------------------------------
-
 
 @router.get(
     "/stocks/search",
@@ -94,11 +81,7 @@ def search(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-
-# ---------------------------------------------------------------------------
 # GET /api/me
-# ---------------------------------------------------------------------------
-
 
 @router.get(
     "/me",
@@ -110,11 +93,6 @@ def search(
     },
 )
 def get_me(current_user_claims: _Auth = None) -> UserProfileResponse:
-    """Return the authenticated user's profile information.
-
-    For Cognito tokens the name comes directly from the token claims.
-    For local JWT tokens the name is looked up from the database.
-    """
     # Cognito path – name is already in the token
     if current_user_claims.get("source") == "cognito":
         name = current_user_claims.get("name") or current_user_claims.get("email", "")

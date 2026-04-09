@@ -10,17 +10,19 @@ from app.models.schemas import (
     FrontendCandle,
     ModeEnum,
     OverlayItem,
+    Pattern,
+    PatternType,
     PopularStockItem,
     SearchResultResponse,
     StockAnalysisResponse,
+    TrendDirection,
 )
+from app.services.context_engine import classify_context
 from app.services.database_service import get_db_session, get_detected_patterns
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
 # Static reference data
-# ---------------------------------------------------------------------------
 
 # ticker -> (company_name, exchange)
 _KNOWN_STOCKS: dict[str, tuple[str, str]] = {
@@ -50,11 +52,11 @@ _KNOWN_STOCKS: dict[str, tuple[str, str]] = {
 
 _POPULAR_TICKERS: list[str] = ["AAPL", "TSLA", "NVDA", "AMZN"]
 
-# mode -> (pattern_category, candle_limit)
+# pattern_type -> (pattern_category, candle_limit)
 _MODE_CONFIG: dict[str, tuple[str, int]] = {
-    ModeEnum.SHORT: ("candlestick", 100),
-    ModeEnum.MEDIUM: ("chart", 200),
-    ModeEnum.LONG: ("harmonic", 300),
+    ModeEnum.CANDLESTICK: ("candlestick", 100),
+    ModeEnum.CHART: ("chart", 200),
+    ModeEnum.HARMONIC: ("harmonic", 300),
 }
 
 _POSITIVE_HINTS = (
@@ -66,11 +68,7 @@ _NEGATIVE_HINTS = (
     "Shooting Star", "Head And Shoulders",
 )
 
-
-# ---------------------------------------------------------------------------
 # Internal helpers
-# ---------------------------------------------------------------------------
-
 
 def _get_company_name(ticker: str, db_stock_name: Optional[str] = None) -> str:
     if db_stock_name:
@@ -93,10 +91,6 @@ def _direction_of(pattern_name: str) -> float:
 
 
 def _compute_technical_context_score(patterns: list) -> float:
-    """Weighted average of (confidence * direction) across all detected patterns.
-
-    Returns a value typically in the range [-1.0, 1.0].
-    """
     if not patterns:
         return 0.0
     total = sum(
@@ -137,20 +131,14 @@ def _build_interpretation(pattern_names: list[str], trend: str, ticker: str) -> 
         f"The overall trend is {trend.lower()}, {direction_text}"
     )
 
-
-# ---------------------------------------------------------------------------
 # Public service functions
-# ---------------------------------------------------------------------------
-
 
 def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
-    """Fetch OHLC data and detected patterns for *ticker* / *mode* and return
-    the formatted analysis response for the frontend contract."""
     ticker_upper = ticker.upper()
     mode_lower = mode.lower()
     category, limit = _MODE_CONFIG.get(mode_lower, ("candlestick", 100))
 
-    # --- Fetch OHLC rows --------------------------------------------------
+    # Fetch OHLC rows
     session = get_db_session()
     try:
         stmt = (
@@ -166,7 +154,7 @@ def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
     finally:
         session.close()
 
-    # --- Build candle list ------------------------------------------------
+    # Build candle list
     candles: list[FrontendCandle] = [
         FrontendCandle(
             timestamp=row.ts,
@@ -178,14 +166,14 @@ def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
         for row in ohlc_rows
     ]
 
-    # --- Company name -----------------------------------------------------
+    # Company name
     db_stock_name: Optional[str] = ohlc_rows[0].stock_name if ohlc_rows else None
     company_name = _get_company_name(ticker_upper, db_stock_name)
 
-    # --- Detected patterns ------------------------------------------------
+    # Detected patterns
     db_patterns = get_detected_patterns(category, ticker_upper)
 
-    # --- Build overlay ----------------------------------------------------
+    # Build overlay
     n = len(candles)
     overlay: list[OverlayItem] = []
     for p in db_patterns:
@@ -206,9 +194,23 @@ def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
             )
         )
 
-    # --- Aggregate fields -------------------------------------------------
+    # Aggregate fields
     pattern_names = [p.pattern for p in db_patterns]
     confidence_scores = [round(p.confidence, 2) for p in db_patterns]
+
+    # Build Pattern objects for classify_context
+    pattern_objs = [
+        Pattern(
+            name=p.pattern,
+            type=PatternType(p.category) if p.category in PatternType._value2member_map_ else PatternType.CANDLESTICK,
+            confidence=p.confidence,
+            start_time=p.detected_at,
+            end_time=p.detected_at,
+            trend_alignment=0,
+        )
+        for p in db_patterns
+    ]
+    _, _, short_score, medium_score, long_score = classify_context(pattern_objs)
     tech_score = _compute_technical_context_score(db_patterns)
     trend = _derive_trend(tech_score)
     interpretation = _build_interpretation(pattern_names, trend, ticker_upper)
@@ -216,10 +218,13 @@ def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
     return StockAnalysisResponse(
         ticker=ticker_upper,
         companyName=company_name,
-        mode=mode_lower,
+        pattern_type=mode_lower,
         patternName=pattern_names,
         confidenceScore=confidence_scores,
         technicalContextScore=tech_score,
+        shortScore=short_score,
+        mediumScore=medium_score,
+        longScore=long_score,
         trend=trend,
         interpretation=interpretation,
         candles=candles,
@@ -228,7 +233,6 @@ def get_stock_analysis(ticker: str, mode: str) -> StockAnalysisResponse:
 
 
 def get_popular_stocks() -> list[PopularStockItem]:
-    """Return the four most popular assets with their latest daily change."""
     results: list[PopularStockItem] = []
 
     for ticker in _POPULAR_TICKERS:
@@ -269,7 +273,6 @@ def get_popular_stocks() -> list[PopularStockItem]:
 
 
 def search_stocks(query: str) -> SearchResultResponse:
-    """Find an asset matching the *query* string (ticker or company name)."""
     query_stripped = query.strip()
     query_upper = query_stripped.upper()
 

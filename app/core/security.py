@@ -18,28 +18,18 @@ logger = logging.getLogger(__name__)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
-# ---------------------------------------------------------------------------
 # Password hashing  (bcrypt – compatible with bcrypt 4.x / 5.x)
-# ---------------------------------------------------------------------------
-
 
 def hash_password(password: str) -> str:
-    """Return a bcrypt hash of *password*."""
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Return True if *plain_password* matches *hashed_password*."""
     return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
 
-
-# ---------------------------------------------------------------------------
 # Local HS256 JWT  (dev / testing via /api/auth/login)
-# ---------------------------------------------------------------------------
-
 
 def create_access_token(subject: str) -> str:
-    """Create a signed HS256 JWT for local dev/testing."""
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
     return pyjwt.encode({"sub": subject, "exp": expire}, settings.jwt_secret_key, algorithm="HS256")
 
@@ -54,18 +44,14 @@ def _decode_local_token(token: str) -> dict[str, Any]:
     except pyjwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
-
-# ---------------------------------------------------------------------------
 # Cognito RS256 JWT  (production – issued by AWS Cognito after signIn())
-# ---------------------------------------------------------------------------
 
 _jwks_cache: dict[str, Any] = {}
 _jwks_lock = Lock()
-_JWKS_TTL = 3600  # refresh public keys every hour
+_JWKS_TTL = 3600  
 
 
 def _fetch_cognito_jwks() -> dict[str, Any]:
-    """Fetch Cognito JWKS and cache by kid for fast lookup."""
     with _jwks_lock:
         if _jwks_cache.get("keys") and time.time() - _jwks_cache.get("fetched_at", 0) < _JWKS_TTL:
             return _jwks_cache["keys"]
@@ -91,7 +77,6 @@ def _fetch_cognito_jwks() -> dict[str, Any]:
 
 
 def _decode_cognito_token(token: str) -> dict[str, Any]:
-    """Verify and decode a Cognito RS256 ID token, returning normalised claims."""
     if not settings.cognito_user_pool_id or not settings.cognito_client_id:
         raise HTTPException(status_code=401, detail="Cognito is not configured on this server")
 
@@ -149,20 +134,10 @@ def _decode_cognito_token(token: str) -> dict[str, Any]:
         logger.warning("Cognito token verification failed: %s", exc)
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-
-# ---------------------------------------------------------------------------
 # Unified decoder  (auto-detects RS256 Cognito vs HS256 local)
-# ---------------------------------------------------------------------------
 
 
 def decode_token(token: str) -> dict[str, Any]:
-    """Decode any supported token type.
-
-    - RS256  →  Cognito ID token (production / frontend flow)
-    - HS256  →  local dev token from /api/auth/login (testing)
-
-    Returns a dict with at minimum: ``sub``, ``email``, ``name``, ``source``.
-    """
     try:
         headers = pyjwt.get_unverified_header(token)
     except Exception:
@@ -172,17 +147,11 @@ def decode_token(token: str) -> dict[str, Any]:
         return _decode_cognito_token(token)
     return _decode_local_token(token)
 
-
-# ---------------------------------------------------------------------------
 # FastAPI dependencies
-# ---------------------------------------------------------------------------
-
 
 async def get_current_user_claims(token: str = Depends(oauth2_scheme)) -> dict[str, Any]:
-    """Dependency – returns the full decoded claims dict (email, name, source …)."""
     return decode_token(token)
 
 
 async def get_current_user_email(token: str = Depends(oauth2_scheme)) -> str:
-    """Dependency – returns only the authenticated user's email (backward compat)."""
     return decode_token(token)["email"]
