@@ -13,7 +13,11 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.models.schemas import AnalyzeRequest, Candle
 from app.services.analysis_engine import run_analysis
-from app.services.database_service import get_candles_from_db, delete_old_prices
+from app.services.database_service import (
+    get_candles_from_db,
+    delete_old_prices,
+    insert_financial_price,
+)
 from app.services.sample_data import generate_sample_candles
 
 logger = logging.getLogger(__name__)
@@ -66,6 +70,23 @@ class PeriodicIngestionWorker:
 
         for instrument in settings.scheduler_instruments:
             candles = await self._get_candles(instrument)
+
+            # Persist OHLC candles to DB
+            for candle in candles:
+                try:
+                    await asyncio.to_thread(
+                        insert_financial_price,
+                        instrument,
+                        candle.timestamp,
+                        candle.open,
+                        candle.high,
+                        candle.low,
+                        candle.close,
+                        int(candle.volume),
+                    )
+                except Exception as exc:
+                    logger.warning("Failed to persist candle for %s at %s: %s", instrument, candle.timestamp, exc)
+
             request = AnalyzeRequest(
                 instrument=instrument,
                 timeframe=settings.timeframe,

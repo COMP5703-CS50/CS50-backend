@@ -11,6 +11,7 @@ from app.services.report_cache import cache_analysis_report
 from app.services.report_generator import build_interpretation
 from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
+from app.services.database_service import insert_detected_patterns
 
 
 
@@ -25,7 +26,7 @@ def run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
     patterns = detect_patterns(candles)
     pre_trend, post_trend = infer_pre_and_post_trend(candles)
 
-    technical_context, confidence = classify_context(
+    technical_context, confidence, *_ = classify_context(
         patterns=patterns,
         max_patterns=settings.max_patterns_for_context,
     )
@@ -56,4 +57,22 @@ def run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
     latest_analysis_by_instrument[payload.instrument] = result
 
     cache_analysis_report(result)
+
+    # Persist detected patterns to DB (non-fatal if it fails)
+    if patterns:
+        try:
+            insert_detected_patterns(
+                analysis_id=analysis_id,
+                instrument=payload.instrument,
+                timeframe=payload.timeframe,
+                patterns=patterns,
+                pre_trend=pre_trend,
+                post_trend=post_trend,
+            )
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Failed to persist detected patterns for %s: %s", payload.instrument, exc
+            )
+
     return result
