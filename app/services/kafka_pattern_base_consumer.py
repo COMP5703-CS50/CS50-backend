@@ -28,7 +28,7 @@ class BasePatternConsumer:
         conf = {
             "bootstrap.servers": settings.kafka_bootstrap_servers,
             "group.id": self.group_id,
-            "auto.offset.reset": "earliest",
+            "auto.offset.reset": settings.kafka_auto_offset_reset,
             "enable.auto.commit": True,
             "auto.commit.interval.ms": 5000,
             "session.timeout.ms": 30000,

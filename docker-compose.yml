@@ -15,6 +15,7 @@ services:
       - DATABASE_URL=postgresql://postgres:password@postgres:5432/safeguard-ai
       - KAFKA_ENABLED=true
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - KAFKA_AUTO_OFFSET_RESET=latest
       - KAFKA_TOPIC_1H=financial-1h
       - KAFKA_TOPIC_1M=financial-1m
       - KAFKA_TOPIC_1Y=financial-1y

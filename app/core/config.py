@@ -28,6 +28,17 @@ def _get_csv_env(name: str, default: list[str]) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _get_kafka_offset_reset_env(name: str, default: str) -> str:
+    value = getenv(name)
+    if not value:
+        return default
+
+    normalized = value.strip().lower()
+    if normalized in {"earliest", "latest", "none"}:
+        return normalized
+    return default
+
+
 class Settings(BaseModel):
     app_name: str = "Safeguard AI Backend"
     api_prefix: str = "/api/v1"
@@ -60,6 +71,7 @@ class Settings(BaseModel):
     # Kafka configuration
     kafka_enabled: bool = _get_bool_env("KAFKA_ENABLED", False)
     kafka_bootstrap_servers: str = getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+    kafka_auto_offset_reset: str = _get_kafka_offset_reset_env("KAFKA_AUTO_OFFSET_RESET", "latest")
     kafka_topic_1h: str = getenv("KAFKA_TOPIC_1H", "financial-1h")
     kafka_topic_1m: str = getenv("KAFKA_TOPIC_1M", "financial-1m")
     kafka_topic_1y: str = getenv("KAFKA_TOPIC_1Y", "financial-1y")
