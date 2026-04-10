@@ -60,8 +60,24 @@ class Settings(BaseModel):
     # Kafka configuration
     kafka_enabled: bool = _get_bool_env("KAFKA_ENABLED", False)
     kafka_bootstrap_servers: str = getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    kafka_topic: str = getenv("KAFKA_TOPIC", "financial-prices")
-    kafka_group_id: str = getenv("KAFKA_GROUP_ID", "safeguard-consumer")
+    kafka_topic_1h: str = getenv("KAFKA_TOPIC_1H", "financial-1h")
+    kafka_topic_1m: str = getenv("KAFKA_TOPIC_1M", "financial-1m")
+    kafka_topic_1y: str = getenv("KAFKA_TOPIC_1Y", "financial-1y")
+    kafka_topic_candlestick: str = getenv("KAFKA_TOPIC_CANDLESTICK", "candlestick")
+    kafka_topic_chart: str = getenv("KAFKA_TOPIC_CHART", "chart")
+    kafka_topic_harmonic: str = getenv("KAFKA_TOPIC_HARMONIC", "harmonic")
+    kafka_group_id_1h: str = getenv("KAFKA_GROUP_ID_1H", "safeguard-consumer-1h")
+    kafka_group_id_1m: str = getenv("KAFKA_GROUP_ID_1M", "safeguard-consumer-1m")
+    kafka_group_id_1y: str = getenv("KAFKA_GROUP_ID_1Y", "safeguard-consumer-1y")
+    kafka_group_id_candlestick: str = getenv(
+        "KAFKA_GROUP_ID_CANDLESTICK",
+        "safeguard-pattern-consumer-candlestick",
+    )
+    kafka_group_id_chart: str = getenv("KAFKA_GROUP_ID_CHART", "safeguard-pattern-consumer-chart")
+    kafka_group_id_harmonic: str = getenv(
+        "KAFKA_GROUP_ID_HARMONIC",
+        "safeguard-pattern-consumer-harmonic",
+    )
     # Pattern detection lookback periods (in days)
     pattern_lookback_candlestick_days: int = _get_int_env("PATTERN_LOOKBACK_CANDLESTICK_DAYS", 1)
     pattern_lookback_chart_days: int = _get_int_env("PATTERN_LOOKBACK_CHART_DAYS", 60)

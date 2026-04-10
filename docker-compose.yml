@@ -15,12 +15,27 @@ services:
       - DATABASE_URL=postgresql://postgres:password@postgres:5432/safeguard-ai
       - KAFKA_ENABLED=true
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
-      - KAFKA_TOPIC=financial-prices
-      - KAFKA_GROUP_ID=safeguard-consumer
+      - KAFKA_TOPIC_1H=financial-1h
+      - KAFKA_TOPIC_1M=financial-1m
+      - KAFKA_TOPIC_1Y=financial-1y
+      - KAFKA_TOPIC_CANDLESTICK=candlestick
+      - KAFKA_TOPIC_CHART=chart
+      - KAFKA_TOPIC_HARMONIC=harmonic
+      - KAFKA_GROUP_ID_1H=safeguard-consumer-1h
+      - KAFKA_GROUP_ID_1M=safeguard-consumer-1m
+      - KAFKA_GROUP_ID_1Y=safeguard-consumer-1y
+      - KAFKA_GROUP_ID_CANDLESTICK=safeguard-pattern-consumer-candlestick
+      - KAFKA_GROUP_ID_CHART=safeguard-pattern-consumer-chart
+      - KAFKA_GROUP_ID_HARMONIC=safeguard-pattern-consumer-harmonic
     depends_on:
-      - redis
-      - postgres
-      - kafka
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
 
   redis:
     image: redis:7-alpine
@@ -36,7 +51,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
@@ -70,6 +85,30 @@ services:
       timeout: 10s
       retries: 10
       start_period: 30s
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: safeguard-ai-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        echo "Waiting for Kafka broker..."
+        until kafka-topics --bootstrap-server kafka:29092 --list >/dev/null 2>&1; do
+          sleep 3
+        done
+
+        echo "Creating required Kafka topics..."
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic financial-1h --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic financial-1m --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic financial-1y --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic candlestick --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic chart --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic harmonic --partitions 1 --replication-factor 1
+
+        echo "Kafka topics are ready."
 
 volumes:
   postgres_data:

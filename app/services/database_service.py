@@ -1,12 +1,13 @@
 import logging
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional, TypeAlias
+from uuid import uuid4
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
-from app.models import Base, DetectedPattern, OhlcData
+from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y
 from app.models.schemas import Candle, Pattern, TrendDirection
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,23 @@ engine = create_engine(
     pool_recycle=3600,
 )
 SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
+
+FinancialDataModel: TypeAlias = FinancialData1H | FinancialData1M | FinancialData1Y
+
+
+def _normalize_timeframe(timeframe: str) -> str:
+    return timeframe.strip().lower()
+
+
+def _get_financial_model_for_timeframe(timeframe: str):
+    normalized = _normalize_timeframe(timeframe)
+    if normalized == "1h":
+        return FinancialData1H
+    if normalized == "1m":
+        return FinancialData1M
+    if normalized == "1y":
+        return FinancialData1Y
+    raise ValueError("Unsupported timeframe. Expected one of: 1h, 1m, 1y")
 
 
 def init_db() -> None:
@@ -35,6 +53,7 @@ def get_db_session() -> Session:
 
 
 def insert_financial_price(
+    timeframe: str,
     symbol: str,
     datetime_val: datetime,
     open_price: float,
@@ -44,14 +63,15 @@ def insert_financial_price(
     volume: int,
     stock_name: Optional[str] = None,
     stock_exchange: Optional[str] = None,
-) -> Optional[OhlcData]:
+) -> Optional[FinancialDataModel]:
+    model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
-    price: Optional[OhlcData] = None
+    price: Optional[FinancialDataModel] = None
     try:
         # Check if record already exists
-        existing = session.query(OhlcData).filter(
-            OhlcData.symbol == symbol,
-            OhlcData.ts == datetime_val,
+        existing = session.query(model).filter(
+            model.symbol == symbol,
+            model.ts == datetime_val,
         ).first()
 
         if existing:
@@ -66,7 +86,7 @@ def insert_financial_price(
             logger.debug(f"Updated financial price for {symbol} at {datetime_val}")
         else:
             # Create new record
-            price = OhlcData(
+            price = model(
                 symbol=symbol,
                 stock_name=stock_name,
                 stock_exchange=stock_exchange,
@@ -78,7 +98,12 @@ def insert_financial_price(
                 volume=volume,
             )
             session.add(price)
-            logger.debug(f"Inserted new financial price for {symbol} at {datetime_val}")
+            logger.debug(
+                "Inserted new financial price for %s at %s (%s)",
+                symbol,
+                datetime_val,
+                _normalize_timeframe(timeframe),
+            )
 
         session.commit()
         if existing is not None:
@@ -88,21 +113,25 @@ def insert_financial_price(
         return price
     except Exception as exc:
         session.rollback()
-        logger.error(f"Error inserting financial price: {exc}")
+        logger.error("Error inserting financial price (%s): %s", timeframe, exc)
         raise
     finally:
         session.close()
 
 
 def get_financial_prices(
-    symbol: str, limit: int = 100, offset: int = 0
-) -> list[OhlcData]:
+    symbol: str,
+    timeframe: str = "1h",
+    limit: int = 100,
+    offset: int = 0,
+) -> list[FinancialDataModel]:
+    model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     try:
         stmt = (
-            select(OhlcData)
-            .where(OhlcData.symbol == symbol)
-            .order_by(OhlcData.ts.desc())
+            select(model)
+            .where(model.symbol == symbol)
+            .order_by(model.ts.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -110,14 +139,14 @@ def get_financial_prices(
         # Reverse to get chronological order
         return list(reversed(results))
     except Exception as exc:
-        logger.error(f"Error fetching financial prices for {symbol}: {exc}")
+        logger.error("Error fetching financial prices for %s (%s): %s", symbol, timeframe, exc)
         return []
     finally:
         session.close()
 
 
-def get_candles_from_db(symbol: str, limit: int = 100) -> list[Candle]:
-    financial_prices = get_financial_prices(symbol, limit)
+def get_candles_from_db(symbol: str, timeframe: str = "1h", limit: int = 100) -> list[Candle]:
+    financial_prices = get_financial_prices(symbol=symbol, timeframe=timeframe, limit=limit)
     return [
         Candle(
             timestamp=fp.ts,
@@ -131,25 +160,30 @@ def get_candles_from_db(symbol: str, limit: int = 100) -> list[Candle]:
     ]
 
 
-def delete_old_prices(symbol: str, keep_days: int = 365) -> int:
-    from datetime import timedelta
-
+def delete_old_prices(symbol: str, timeframe: str = "1h", keep_days: int = 365) -> int:
+    model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     try:
         cutoff_date = datetime.utcnow() - timedelta(days=keep_days)
-        stmt = select(OhlcData).where(
-            OhlcData.symbol == symbol,
-            OhlcData.ts < cutoff_date,
+        stmt = select(model).where(
+            model.symbol == symbol,
+            model.ts < cutoff_date,
         )
         records = session.execute(stmt).scalars().all()
         for record in records:
             session.delete(record)
         session.commit()
-        logger.info(f"Deleted {len(records)} records for {symbol} older than {keep_days} days")
+        logger.info(
+            "Deleted %d records for %s (%s) older than %d days",
+            len(records),
+            symbol,
+            _normalize_timeframe(timeframe),
+            keep_days,
+        )
         return len(records)
     except Exception as exc:
         session.rollback()
-        logger.error(f"Error deleting old prices: {exc}")
+        logger.error("Error deleting old prices for %s (%s): %s", symbol, timeframe, exc)
         return 0
     finally:
         session.close()
@@ -237,6 +271,105 @@ def insert_detected_patterns(
         session.close()
 
 
+def _parse_detected_at(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc)
+
+
+def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
+    instrument = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+    if not instrument:
+        raise ValueError("Kafka pattern payload missing stock_ticker/instrument")
+
+    category = str(payload.get("pattern_type") or payload.get("category") or "").strip().lower()
+    if not category:
+        raise ValueError("Kafka pattern payload missing pattern_type/category")
+
+    results = payload.get("result")
+    if not isinstance(results, list) or not results:
+        logger.debug("Pattern payload for %s has no result entries", instrument)
+        return 0
+
+    default_timeframe = str(payload.get("timeframe") or "1h").strip().lower() or "1h"
+    default_analysis_id = str(payload.get("analysis_id") or f"kafka-{category}-{uuid4().hex}")
+
+    session = get_db_session()
+    try:
+        rows: list[DetectedPattern] = []
+        for idx, item in enumerate(results):
+            if not isinstance(item, dict):
+                logger.warning("Skipping non-dict pattern result at index=%d for %s", idx, instrument)
+                continue
+
+            pattern_name = str(item.get("pattern") or "").strip()
+            if not pattern_name:
+                logger.warning("Skipping pattern result without pattern name index=%d for %s", idx, instrument)
+                continue
+
+            entry_category = str(item.get("category") or category).strip().lower() or category
+            entry_timeframe = str(item.get("timeframe") or default_timeframe).strip().lower() or default_timeframe
+            signal_payload = item.get("signal") if isinstance(item.get("signal"), dict) else {}
+            pre_trend_payload = item.get("pre_trend") if isinstance(item.get("pre_trend"), dict) else {}
+            post_trend_payload = item.get("post_trend") if isinstance(item.get("post_trend"), dict) else {}
+
+            confirmed = bool(item.get("confirmed", signal_payload.get("confirmed", True)))
+            confidence = float(item.get("confidence", signal_payload.get("confidence", 0.0)))
+            structure_detected = bool(signal_payload.get("structure_detected", confirmed))
+
+            window_start_raw = item.get("window_start", 0)
+            window_end_raw = item.get("window_end", window_start_raw if window_start_raw is not None else 0)
+
+            window_start = int(window_start_raw) if window_start_raw is not None else 0
+            window_end = int(window_end_raw) if window_end_raw is not None else window_start
+
+            row_analysis_id = str(item.get("analysis_id") or default_analysis_id)
+            detected_at = _parse_detected_at(
+                item.get("detected_at")
+                or item.get("timestamp")
+                or payload.get("detected_at")
+                or payload.get("timestamp")
+            )
+
+            rows.append(
+                DetectedPattern(
+                    analysis_id=row_analysis_id,
+                    instrument=instrument,
+                    timeframe=entry_timeframe,
+                    detected_at=detected_at,
+                    pattern=pattern_name,
+                    category=entry_category,
+                    pattern_type=str(item.get("pattern_type") or category),
+                    window_start=window_start,
+                    window_end=window_end,
+                    confidence=confidence,
+                    confirmed=confirmed,
+                    structure_detected=structure_detected,
+                    signal=signal_payload,
+                    pre_trend=pre_trend_payload,
+                    post_trend=post_trend_payload,
+                )
+            )
+
+        if not rows:
+            return 0
+
+        session.add_all(rows)
+        session.commit()
+        logger.debug("Inserted %d kafka detected patterns for %s (%s)", len(rows), instrument, category)
+        return len(rows)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def get_detected_patterns(
     category: str, instrument: str, days_lookback: Optional[int] = None
 ) -> list[DetectedPattern]:
@@ -281,13 +414,15 @@ def get_detected_patterns(
         session.close()
 
 
-def search_stock(query: str) -> Optional[dict]:
+def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
     """
     Search for a stock by ticker symbol.
     Returns stock information if found, None otherwise.
     """
     if not query:
         return None
+
+    model = _get_financial_model_for_timeframe(timeframe)
     
     session = get_db_session()
     try:
@@ -295,15 +430,15 @@ def search_stock(query: str) -> Optional[dict]:
         
         # Query for the stock by symbol, get the most recent record
         stmt = (
-            select(OhlcData)
-            .where(OhlcData.symbol == symbol_upper)
-            .order_by(OhlcData.ts.desc())
+            select(model)
+            .where(model.symbol == symbol_upper)
+            .order_by(model.ts.desc())
             .limit(1)
         )
         result = session.execute(stmt).scalars().first()
         
         if result is None:
-            logger.debug(f"Stock search: {symbol_upper} not found")
+            logger.debug("Stock search: %s not found for timeframe=%s", symbol_upper, timeframe)
             return None
         
         # Return stock information
@@ -314,10 +449,15 @@ def search_stock(query: str) -> Optional[dict]:
             "isValid": True,
         }
         
-        logger.debug(f"Stock search: Found {symbol_upper} - {result.stock_name}")
+        logger.debug(
+            "Stock search: Found %s - %s (timeframe=%s)",
+            symbol_upper,
+            result.stock_name,
+            timeframe,
+        )
         return stock_info
     except Exception as exc:
-        logger.error(f"Error searching for stock {query}: {exc}")
+        logger.error("Error searching for stock %s (%s): %s", query, timeframe, exc)
         return None
     finally:
         session.close()

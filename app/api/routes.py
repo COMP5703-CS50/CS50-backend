@@ -24,6 +24,7 @@ from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
 from app.services.database_service import get_candles_from_db, get_financial_prices, get_detected_patterns, search_stock
 from app.services.kafka_financial_consumer import financial_price_consumer
+from app.services.kafka_pattern_consumer import pattern_consumer
 from app.services.cache_service import (
     get_candles_from_cache,
     cache_candles,
@@ -34,6 +35,13 @@ from app.services.cache_service import (
 )
 
 router = APIRouter()
+
+
+def _validate_timeframe(timeframe: str) -> str:
+    normalized = timeframe.strip().lower()
+    if normalized not in {"1h", "1m", "1y"}:
+        raise HTTPException(status_code=422, detail="timeframe must be one of: 1h, 1m, 1y")
+    return normalized
 
 
 def _run_analysis(payload: AnalyzeRequest) -> AnalysisResult:
@@ -53,7 +61,7 @@ def health_check() -> dict:
 
 
 @router.get("/stocks/search", response_model=StockSearchResponse)
-def search_stock_endpoint(query: str) -> StockSearchResponse:
+def search_stock_endpoint(query: str, timeframe: str = "1h") -> StockSearchResponse:
     """
     Search for a stock by ticker symbol.
     
@@ -73,8 +81,9 @@ def search_stock_endpoint(query: str) -> StockSearchResponse:
         )
     
     # Search for the stock
-    result = search_stock(query)
-    
+    timeframe_normalized = _validate_timeframe(timeframe)
+    result = search_stock(query, timeframe=timeframe_normalized)
+
     if result is None:
         # Stock not found in database
         return StockSearchResponse(
@@ -143,20 +152,21 @@ def get_context_by_instrument(instrument: str) -> AnalysisResult:
 
 
 @router.get("/candles/{instrument}", response_model=list[Candle])
-def get_candles(instrument: str, limit: int = 100) -> list[Candle]:
+def get_candles(instrument: str, timeframe: str = "1h", limit: int = 100) -> list[Candle]:
     # Validate limit parameter
     if limit < 1 or limit > 1000:
         raise HTTPException(status_code=422, detail="Limit must be between 1 and 1000")
     
     instrument_upper = instrument.upper()
+    timeframe_normalized = _validate_timeframe(timeframe)
     
     # Step 1: Try Redis cache (fastest - ~1ms)
-    cached_candles = get_candles_from_cache(instrument_upper, limit)
+    cached_candles = get_candles_from_cache(instrument_upper, timeframe_normalized, limit)
     if cached_candles:
         return cached_candles
     
     # Step 2: Cache miss - fetch from database (~10-100ms)
-    db_candles = get_candles_from_db(instrument_upper, limit)
+    db_candles = get_candles_from_db(instrument_upper, timeframe=timeframe_normalized, limit=limit)
     if not db_candles:
         raise HTTPException(
             status_code=404,
@@ -164,13 +174,13 @@ def get_candles(instrument: str, limit: int = 100) -> list[Candle]:
         )
     
     # Step 3: Cache the database result for future requests
-    cache_candles(instrument_upper, db_candles)
-    
+    cache_candles(instrument_upper, timeframe_normalized, db_candles)
+
     return db_candles
 
 
 @router.get("/financial-prices/{instrument}")
-def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
+def get_prices(instrument: str, timeframe: str = "1h", limit: int = 100, offset: int = 0) -> dict:
     # Validate parameters
     if limit < 1 or limit > 1000:
         raise HTTPException(status_code=422, detail="Limit must be between 1 and 1000")
@@ -178,14 +188,20 @@ def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
         raise HTTPException(status_code=422, detail="Offset must be non-negative")
     
     instrument_upper = instrument.upper()
+    timeframe_normalized = _validate_timeframe(timeframe)
     
     # Step 1: Try Redis cache (fastest - ~1ms)
-    cached_prices = get_prices_from_cache(instrument_upper, limit, offset)
+    cached_prices = get_prices_from_cache(instrument_upper, timeframe_normalized, limit, offset)
     if cached_prices:
         return cached_prices
     
     # Step 2: Cache miss - fetch from database (~10-100ms)
-    prices = get_financial_prices(instrument_upper, limit, offset)
+    prices = get_financial_prices(
+        symbol=instrument_upper,
+        timeframe=timeframe_normalized,
+        limit=limit,
+        offset=offset,
+    )
     if not prices:
         raise HTTPException(
             status_code=404,
@@ -195,6 +211,7 @@ def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
     # Format response data
     response_data = {
         "instrument": instrument_upper,
+        "timeframe": timeframe_normalized,
         "count": len(prices),
         "limit": limit,
         "offset": offset,
@@ -216,8 +233,8 @@ def get_prices(instrument: str, limit: int = 100, offset: int = 0) -> dict:
     }
     
     # Step 3: Cache the result for future requests
-    cache_prices(instrument_upper, response_data)
-    
+    cache_prices(instrument_upper, timeframe_normalized, response_data)
+
     return response_data
 
 
@@ -241,13 +258,18 @@ def kafka_status() -> dict:
             "message": "Kafka consumer is disabled"
         }
     
-    consumer_status = financial_price_consumer.status()
+    financial_status = financial_price_consumer.status()
+    pattern_status = pattern_consumer.status()
     return {
         "enabled": True,
-        "running": consumer_status["running"],
-        "messages_processed": consumer_status["messages_processed"],
-        "messages_failed": consumer_status["messages_failed"],
-        "last_error": consumer_status["last_error"],
+        "running": financial_status["running"] or pattern_status["running"],
+        "messages_processed": financial_status["messages_processed"] + pattern_status["messages_processed"],
+        "messages_failed": financial_status["messages_failed"] + pattern_status["messages_failed"],
+        "last_error": financial_status["last_error"] or pattern_status["last_error"],
+        "consumers": {
+            "financial": financial_status.get("consumers", {}),
+            "pattern": pattern_status.get("consumers", {}),
+        },
     }
 
 
