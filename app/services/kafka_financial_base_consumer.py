@@ -50,18 +50,19 @@ class BaseFinancialPriceConsumer:
         conf = {
             "bootstrap.servers": settings.kafka_bootstrap_servers,
             "group.id": self.group_id,
-            "auto.offset.reset": "earliest",
+            "auto.offset.reset": settings.kafka_auto_offset_reset,
             "enable.auto.commit": True,
             "auto.commit.interval.ms": 5000,
             "session.timeout.ms": 30000,
         }
 
         logger.info(
-            "Creating Kafka consumer for timeframe=%s bootstrap_servers=%s group_id=%s topic=%s",
+            "Creating Kafka consumer for timeframe=%s bootstrap_servers=%s group_id=%s topic=%s auto_offset_reset=%s",
             self.timeframe,
             settings.kafka_bootstrap_servers,
             self.group_id,
             self.topic,
+            settings.kafka_auto_offset_reset,
         )
         return Consumer(conf)
 
