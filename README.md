@@ -35,10 +35,9 @@ The service can run in two modes:
 
 ### Streaming/Event Processing
 - **Apache Kafka** (added for real-time financial data streaming)
-  - Consumes financial price updates (OHLCV data)
-  - Implementation in [app/services/kafka_financial_consumer.py](app/services/kafka_financial_consumer.py)
-  - Topic: `financial-prices`
-  - Consumer group: `safeguard-consumer`
+  - Consumes financial price updates across 3 topics: `financial-1h`, `financial-1m`, `financial-1y`
+  - Consumer manager in [app/services/kafka_financial_consumer.py](app/services/kafka_financial_consumer.py)
+  - Per-topic consumers in [app/services/kafka_financial_1h_consumer.py](app/services/kafka_financial_1h_consumer.py), [app/services/kafka_financial_1m_consumer.py](app/services/kafka_financial_1m_consumer.py), and [app/services/kafka_financial_1y_consumer.py](app/services/kafka_financial_1y_consumer.py)
 
 ### Database/ORM
 - **SQLAlchemy 2.0** (object-relational mapping)
@@ -65,7 +64,7 @@ The service can run in two modes:
 
 ## What this backend does
 
-1. Accepts OHLCV candle data.
+1. Accepts financial candle data.
 2. Detects enabled CS50 candlestick/chart/harmonic patterns.
 3. Infers pre/post trend context.
 4. Produces a technical context score + interpretation.
@@ -179,8 +178,12 @@ This section explains what each backend file does and how files connect.
    - Used when cache is unavailable or for non-persistent local mode
 
 - [app/services/kafka_financial_consumer.py](app/services/kafka_financial_consumer.py)
-   - Consumes financial price updates (OHLCV data) from Kafka topic
-   - Publishes received messages to analysis engine for processing
+   - Orchestrates all timeframe Kafka consumers (1h/1m/1y)
+   - Aggregates consumer status for API visibility
+
+- [app/services/kafka_financial_1h_consumer.py](app/services/kafka_financial_1h_consumer.py), [app/services/kafka_financial_1m_consumer.py](app/services/kafka_financial_1m_consumer.py), [app/services/kafka_financial_1y_consumer.py](app/services/kafka_financial_1y_consumer.py)
+   - One dedicated consumer per topic/timeframe
+   - Persists messages into `financial_1h`, `financial_1m`, and `financial_1y` tables
 
 - [app/services/database_service.py](app/services/database_service.py)
    - Manages database connections and sessions

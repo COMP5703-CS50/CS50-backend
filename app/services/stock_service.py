@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select
+
+from app.models.financial_data import FinancialData1H
+from app.models.schemas import (
+    ModeEnum,
+    Pattern,
+    PatternSummary,
+    PatternType,
+    PopularStockItem,
+    SearchResultResponse,
+    StockAnalysisResponse,
+)
+from app.services.cache_service import (
+    get_candles_from_cache,
+    cache_candles,
+    get_detected_patterns_from_cache,
+    cache_detected_patterns,
+)
+from app.services.context_engine import classify_context
+from app.services.database_service import get_db_session, get_detected_patterns
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+_KNOWN_STOCKS: dict[str, tuple[str, str]] = {
+    "AAPL": ("Apple Inc.", "NASDAQ"),
+    "MSFT": ("Microsoft Corporation", "NASDAQ"),
+    "GOOGL": ("Alphabet Inc.", "NASDAQ"),
+    "GOOG": ("Alphabet Inc.", "NASDAQ"),
+    "AMZN": ("Amazon.com Inc.", "NASDAQ"),
+    "META": ("Meta Platforms Inc.", "NASDAQ"),
+    "NVDA": ("NVIDIA Corporation", "NASDAQ"),
+    "TSLA": ("Tesla Inc.", "NASDAQ"),
+    "NFLX": ("Netflix Inc.", "NASDAQ"),
+    "AMD": ("Advanced Micro Devices Inc.", "NASDAQ"),
+    "INTC": ("Intel Corporation", "NASDAQ"),
+    "CRM": ("Salesforce Inc.", "NYSE"),
+    "ORCL": ("Oracle Corporation", "NYSE"),
+    "IBM": ("IBM Corporation", "NYSE"),
+    "JPM": ("JPMorgan Chase & Co.", "NYSE"),
+    "BAC": ("Bank of America Corp.", "NYSE"),
+    "GS": ("Goldman Sachs Group Inc.", "NYSE"),
+    "V": ("Visa Inc.", "NYSE"),
+    "MA": ("Mastercard Inc.", "NYSE"),
+    "DIS": ("The Walt Disney Company", "NYSE"),
+    "BTCUSD": ("Bitcoin USD", "CRYPTO"),
+    "ETHUSD": ("Ethereum USD", "CRYPTO"),
+}
+
+_POPULAR_TICKERS: list[str] = ["AAPL", "TSLA", "NVDA", "AMZN"]
+
+_MODE_CONFIG: dict[ModeEnum, tuple[str, int]] = {
+    ModeEnum.CANDLESTICK: ("candlestick", 100),
+    ModeEnum.CHART: ("chart", 200),
+    ModeEnum.HARMONIC: ("harmonic", 300),
+}
+
+_POSITIVE_HINTS = ("Bullish", "Double Bottom", "Morning Star", "Ascending", "Hammer", "Inverted Hammer", "Cup")
+_NEGATIVE_HINTS = ("Bearish", "Double Top", "Evening Star", "Descending", "Shooting Star", "Head And Shoulders")
+
+_STATIC_CHANGES: dict[str, float] = {"AAPL": 0.187, "TSLA": -0.05, "NVDA": 0.234, "AMZN": 0.123}
+
+
+def _get_company_name(ticker: str, db_name: Optional[str] = None) -> str:
+    if db_name:
+        return db_name
+    info = _KNOWN_STOCKS.get(ticker.upper())
+    return info[0] if info else ticker.upper()
+
+
+def _get_exchange(ticker: str, db_exchange: Optional[str] = None) -> str:
+    if db_exchange:
+        return db_exchange
+    info = _KNOWN_STOCKS.get(ticker.upper())
+    return info[1] if info else "UNKNOWN"
+
+
+def _direction_of(pattern_name: str) -> float:
+    if any(h in pattern_name for h in _POSITIVE_HINTS):
+        return 1.0
+    if any(h in pattern_name for h in _NEGATIVE_HINTS):
+        return -1.0
+    return 0.0
+
+
+def _compute_technical_context_score(patterns: list) -> float:
+    if not patterns:
+        return 0.0
+    total = sum((p.confidence / 100.0) * _direction_of(p.pattern) for p in patterns)
+    return round(total / len(patterns), 3)
+
+
+def _format_pattern_name(raw: str) -> str:
+    """
+    Convert CS50 engine class names to human-readable display names.
+    Examples:
+      'DojiCandlestickPattern'              -> 'Doji Candlestick'
+      'BatHarmonicPattern'                  -> 'Bat Harmonic'
+      'CypherHarmonicPattern'               -> 'Cypher Harmonic'
+      'AscendingTriangleChartPattern'       -> 'Ascending Triangle Chart'
+      'BullishEngulfingCandlestickPattern'  -> 'Bullish Engulfing Candlestick'
+    """
+    # Strip trailing "Pattern" only
+    name = re.sub(r'Pattern$', '', raw)
+    # Split CamelCase into individual words
+    words = re.findall(r'[A-Z][a-z]+', name)
+    return ' '.join(words) if words else raw
+
+
+def _format_trend(raw: str) -> str:
+    """Convert internal trend value to display-ready label."""
+    mapping = {"up": "Bullish", "down": "Bearish", "neutral": "Neutral"}
+    return mapping.get(raw.lower(), raw.capitalize())
+
+
+def _static_popular(ticker: str) -> PopularStockItem:
+    info = _KNOWN_STOCKS.get(ticker, (ticker, "UNKNOWN"))
+    return PopularStockItem(
+        ticker=ticker,
+        companyName=info[0],
+        exchange=info[1],
+        lastPrice=0.0,
+        dailyChange=_STATIC_CHANGES.get(ticker, 0.0),
+    )
+
+
+def get_popular_stocks() -> list[PopularStockItem]:
+    """Try Redis cache, then DB for recent prices; fall back to static list."""
+    # Check Redis first
+    from app.services.cache_service import _get_redis_client
+    import json
+    client = _get_redis_client()
+    cache_key = "safeguard:popular_stocks"
+    if client is not None:
+        try:
+            cached = client.get(cache_key)
+            if cached:
+                data = json.loads(cached)
+                return [PopularStockItem(**item) for item in data]
+        except Exception as exc:
+            logger.warning("Redis popular_stocks cache read failed: %s", exc)
+
+    items: list[PopularStockItem] = []
+    session = get_db_session()
+    try:
+        for ticker in _POPULAR_TICKERS:
+            stmt = (
+                select(FinancialData1H)
+                .where(FinancialData1H.symbol == ticker)
+                .order_by(FinancialData1H.ts.desc())
+                .limit(2)
+            )
+            rows = session.execute(stmt).scalars().all()
+            if len(rows) >= 2:
+                current, previous = rows[0], rows[1]
+                change = (
+                    (current.close - previous.close) / previous.close
+                    if previous.close
+                    else 0.0
+                )
+                items.append(PopularStockItem(
+                    ticker=ticker,
+                    companyName=_get_company_name(ticker, current.stock_name),
+                    exchange=_get_exchange(ticker, current.stock_exchange),
+                    lastPrice=current.close,
+                    dailyChange=round(change, 4),
+                ))
+            elif len(rows) == 1:
+                current = rows[0]
+                items.append(PopularStockItem(
+                    ticker=ticker,
+                    companyName=_get_company_name(ticker, current.stock_name),
+                    exchange=_get_exchange(ticker, current.stock_exchange),
+                    lastPrice=current.close,
+                    dailyChange=0.0,
+                ))
+            else:
+                items.append(_static_popular(ticker))
+    except Exception as exc:
+        logger.warning("get_popular_stocks DB query failed: %s", exc)
+        items = []
+    finally:
+        session.close()
+
+    result = items if items else [_static_popular(t) for t in _POPULAR_TICKERS]
+
+    if client is not None:
+        try:
+            client.setex(cache_key, 60, json.dumps([i.model_dump() for i in result]))
+        except Exception as exc:
+            logger.warning("Redis popular_stocks cache write failed: %s", exc)
+
+    return result
+
+
+def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAnalysisResponse]:
+    category, _ = _MODE_CONFIG.get(pattern_type, ("candlestick", 100))
+    ticker_upper = ticker.upper()
+
+    # Determine lookback days (mirrors routes.py logic)
+    if category == "candlestick":
+        lookback_days = settings.pattern_lookback_candlestick_days
+    elif category == "chart":
+        lookback_days = settings.pattern_lookback_chart_days
+    else:
+        lookback_days = settings.pattern_lookback_harmonic_days
+
+    # Step 1: Try Redis cache (canonical Kafka format: {stock_ticker, pattern_type, result:[...]})
+    cached_payload = get_detected_patterns_from_cache(
+        pattern_type=category,
+        instrument=ticker_upper,
+        lookback_days=lookback_days,
+    )
+    if cached_payload is not None:
+        result_items = cached_payload.get("result", [])
+        if not result_items:
+            return None
+        # Convert cached result items to lightweight objects for downstream logic
+        class _P:
+            def __init__(self, d: dict):
+                self.pattern = d.get("pattern", "")
+                self.category = d.get("category", category)
+                self.confidence = float(d.get("confidence", 0))
+                self.confirmed = bool(d.get("confirmed", False))
+                self.detected_at = None
+                self.window_start = d.get("window_start")
+                self.window_end = d.get("window_end")
+                self.signal = d.get("signal") or {}
+                self.pre_trend = d.get("pre_trend") or {}
+                self.post_trend = d.get("post_trend") or {}
+        db_patterns = [_P(item) for item in result_items]
+    else:
+        # Step 2: DB
+        db_patterns = get_detected_patterns(category, ticker_upper)
+        # Step 3: cache in canonical Kafka format: {stock_ticker, pattern_type, result:[...]}
+        if db_patterns:
+            try:
+                payload_to_cache = {
+                    "stock_ticker": ticker_upper,
+                    "pattern_type": category,
+                    "result": [
+                        {
+                            "pattern": p.pattern,
+                            "category": p.category,
+                            "window_start": getattr(p, "window_start", None),
+                            "window_end": getattr(p, "window_end", None),
+                            "confidence": p.confidence,
+                            "confirmed": getattr(p, "confirmed", False),
+                            "signal": p.signal or {},
+                            "pre_trend": p.pre_trend or {},
+                            "post_trend": p.post_trend or {},
+                            "window_count": None,
+                        }
+                        for p in db_patterns
+                    ],
+                }
+                cache_detected_patterns(
+                    pattern_type=category,
+                    instrument=ticker_upper,
+                    lookback_days=lookback_days,
+                    payload=payload_to_cache,
+                )
+            except Exception as exc:
+                logger.warning("Failed to cache patterns for %s: %s", ticker_upper, exc)
+    if not db_patterns:
+        return None
+
+    now = datetime.now(timezone.utc)
+    pattern_objs: list[Pattern] = []
+    for p in db_patterns:
+        try:
+            pattern_objs.append(Pattern(
+                name=p.pattern,
+                type=PatternType(p.category),
+                confidence=float(p.confidence),
+                start_time=p.detected_at or now,
+                end_time=p.detected_at or now,
+                trend_alignment=0,
+                metadata=dict(p.signal or {}),
+            ))
+        except Exception:
+            continue
+
+    if not pattern_objs:
+        return None
+
+    _, _, short_score, medium_score, long_score = classify_context(pattern_objs)
+
+    technical_context_score = _compute_technical_context_score(db_patterns)
+
+    top = db_patterns[0]
+    pre_label = (top.pre_trend or {}).get("label", "sideways")
+    post_label = (top.post_trend or {}).get("label", "sideways")
+    combined = f"{pre_label} {post_label}".lower()
+    if "uptrend" in combined or "up" in combined:
+        trend = "up"
+    elif "downtrend" in combined or "down" in combined:
+        trend = "down"
+    else:
+        trend = "neutral"
+
+    return StockAnalysisResponse(
+        ticker=ticker_upper,
+        companyName=_get_company_name(ticker_upper),
+        exchange=_get_exchange(ticker_upper),
+        pattern_type=pattern_type,
+        patterns=[
+            PatternSummary(name=_format_pattern_name(p.pattern), confidence=float(p.confidence))
+            for p in db_patterns[:5]
+        ],
+        patternName=[_format_pattern_name(p.pattern) for p in db_patterns[:5]],
+        confidenceScore=[p.confidence for p in db_patterns[:5]],
+        technicalContextScore=technical_context_score,
+        trend=_format_trend(trend),
+        interpretation=(top.signal or {}).get(
+            "interpretation",
+            f"{category.capitalize()} pattern detected for {ticker_upper}",
+        ),
+        shortScore=round(short_score, 4),
+        mediumScore=round(medium_score, 4),
+        longScore=round(long_score, 4),
+    )
+
+
+def search_stocks(query: str) -> SearchResultResponse:
+    ticker = query.strip().upper()
+    info = _KNOWN_STOCKS.get(ticker)
+    return SearchResultResponse(
+        ticker=ticker,
+        companyName=info[0] if info else ticker,
+        exchange=info[1] if info else "UNKNOWN",
+        isValid=info is not None,
+    )

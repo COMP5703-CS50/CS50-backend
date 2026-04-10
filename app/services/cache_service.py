@@ -37,16 +37,16 @@ def _get_redis_client() -> Optional[Redis]:
 
 
 def _candles_cache_key(instrument: str, timeframe: str, limit: int) -> str:
-    return f"safeguard:candles:{instrument.upper()}:{timeframe.lower()}:limit_{limit}"
+    return f"safeguard:{timeframe.lower()}:candles:{instrument.upper()}:limit_{limit}"
 
 
 def _prices_cache_key(instrument: str, timeframe: str, limit: int, offset: int) -> str:
-    return f"safeguard:prices:{instrument.upper()}:{timeframe.lower()}:limit_{limit}:offset_{offset}"
+    return f"safeguard:{timeframe.lower()}:prices:{instrument.upper()}:limit_{limit}:offset_{offset}"
 
 
-def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int) -> str:
+def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int, timeframe: str = "1h") -> str:
     return (
-        f"safeguard:patterns:{pattern_type.lower()}:"
+        f"safeguard:{timeframe.lower()}:patterns:{pattern_type.lower()}:"
         f"{instrument.upper()}:lookback_{lookback_days}"
     )
 
@@ -148,18 +148,20 @@ def cache_detected_patterns(
     lookback_days: int,
     payload: dict,
     ttl_seconds: int = 900,
+    timeframe: str = "1h",
 ) -> None:
     client = _get_redis_client()
     if client is None:
         return
 
     try:
-        key = _patterns_cache_key(pattern_type, instrument, lookback_days)
+        key = _patterns_cache_key(pattern_type, instrument, lookback_days, timeframe)
         client.setex(key, ttl_seconds, json.dumps(payload))
         logger.debug(
-            "Cached detected patterns for %s (%s, %d days)",
+            "Cached detected patterns for %s (%s, %s, %d days)",
             instrument,
             pattern_type,
+            timeframe,
             lookback_days,
         )
     except Exception as exc:
@@ -170,27 +172,30 @@ def get_detected_patterns_from_cache(
     pattern_type: str,
     instrument: str,
     lookback_days: int,
+    timeframe: str = "1h",
 ) -> Optional[dict]:
     client = _get_redis_client()
     if client is None:
         return None
 
     try:
-        key = _patterns_cache_key(pattern_type, instrument, lookback_days)
+        key = _patterns_cache_key(pattern_type, instrument, lookback_days, timeframe)
         data = client.get(key)
         if data is None:
             logger.debug(
-                "Cache miss for detected patterns %s (%s, %d days)",
+                "Cache miss for detected patterns %s (%s, %s, %d days)",
                 instrument,
                 pattern_type,
+                timeframe,
                 lookback_days,
             )
             return None
 
         logger.debug(
-            "Cache hit for detected patterns %s (%s, %d days)",
+            "Cache hit for detected patterns %s (%s, %s, %d days)",
             instrument,
             pattern_type,
+            timeframe,
             lookback_days,
         )
         return json.loads(data)
@@ -205,14 +210,16 @@ def clear_instrument_cache(instrument: str) -> None:
         return
     
     try:
-        pattern = f"safeguard:*:{instrument.upper()}:*"
-        keys = client.keys(pattern)
+        # Match all timeframe namespaces: safeguard:1h:*:AAPL:*, safeguard:1m:*:AAPL:*, etc.
+        keys: list = []
+        for tf in ("1h", "1m", "1y"):
+            keys.extend(client.keys(f"safeguard:{tf}:*:{instrument.upper()}:*"))
         
         if keys:
             client.delete(*keys)
-            logger.info(f"Cleared {len(keys)} cache entries for {instrument}")
+            logger.info("Cleared %d cache entries for %s", len(keys), instrument)
     except Exception as exc:
-        logger.warning(f"Failed to clear cache for {instrument}: {exc}")
+        logger.warning("Failed to clear cache for %s: %s", instrument, exc)
 
 
 def clear_all_cache() -> None:

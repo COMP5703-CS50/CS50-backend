@@ -73,33 +73,41 @@ def search_stock_endpoint(query: str, timeframe: str = "1h") -> StockSearchRespo
     
     Example: GET /api/stocks/search?query=AAPL
     """
-    # Validate query parameter
-    if not query or not query.strip():
-        raise HTTPException(
-            status_code=422,
-            detail="Query parameter is required and cannot be empty"
-        )
-    
-    # Search for the stock
+    _KNOWN = {
+        "AAPL": ("Apple Inc.", "NASDAQ"), "MSFT": ("Microsoft Corporation", "NASDAQ"),
+        "GOOGL": ("Alphabet Inc.", "NASDAQ"), "GOOG": ("Alphabet Inc.", "NASDAQ"),
+        "AMZN": ("Amazon.com Inc.", "NASDAQ"), "META": ("Meta Platforms Inc.", "NASDAQ"),
+        "NVDA": ("NVIDIA Corporation", "NASDAQ"), "TSLA": ("Tesla Inc.", "NASDAQ"),
+        "NFLX": ("Netflix Inc.", "NASDAQ"), "AMD": ("Advanced Micro Devices Inc.", "NASDAQ"),
+        "INTC": ("Intel Corporation", "NASDAQ"), "CRM": ("Salesforce Inc.", "NYSE"),
+        "ORCL": ("Oracle Corporation", "NYSE"), "IBM": ("IBM Corporation", "NYSE"),
+        "JPM": ("JPMorgan Chase & Co.", "NYSE"), "BAC": ("Bank of America Corp.", "NYSE"),
+        "GS": ("Goldman Sachs Group Inc.", "NYSE"), "V": ("Visa Inc.", "NYSE"),
+        "MA": ("Mastercard Inc.", "NYSE"), "DIS": ("The Walt Disney Company", "NYSE"),
+        "BTCUSD": ("Bitcoin USD", "CRYPTO"), "ETHUSD": ("Ethereum USD", "CRYPTO"),
+    }
+
+    ticker = query.strip().upper()
+    static = _KNOWN.get(ticker)
+
+    # Try DB first for any additional info
     timeframe_normalized = _validate_timeframe(timeframe)
     result = search_stock(query, timeframe=timeframe_normalized)
 
-    if result is None:
-        # Stock not found in database
+    if result is not None:
+        # DB found it — enrich with static lookup if DB fields are missing
         return StockSearchResponse(
-            ticker=query.upper().strip(),
-            companyName="Unknown",
-            exchange="UNKNOWN",
-            isValid=False
+            ticker=result["ticker"],
+            companyName=result["companyName"] if result["companyName"] != ticker else (static[0] if static else ticker),
+            exchange=result["exchange"] if result["exchange"] != "UNKNOWN" else (static[1] if static else "UNKNOWN"),
+            isValid=True,
         )
-    
-    # Return found stock information
-    return StockSearchResponse(
-        ticker=result["ticker"],
-        companyName=result["companyName"],
-        exchange=result["exchange"],
-        isValid=result["isValid"]
-    )
+
+    # DB miss — check static known list
+    if static:
+        return StockSearchResponse(ticker=ticker, companyName=static[0], exchange=static[1], isValid=True)
+
+    return StockSearchResponse(ticker=ticker, companyName="Unknown", exchange="UNKNOWN", isValid=False)
 
 
 @router.post("/analyze", response_model=AnalysisResult)
@@ -325,14 +333,35 @@ def get_detected_patterns_by_type(pattern_type: str, instrument: str) -> Detecte
 
     instrument_upper = instrument.upper()
 
-    # Step 1: Try Redis cache first
+    # Step 1: Try Redis cache first (stored in canonical Kafka format {stock_ticker, pattern_type, result:[...]})
     cached_payload = get_detected_patterns_from_cache(
         pattern_type=pattern_type_lower,
         instrument=instrument_upper,
         lookback_days=lookback_days,
     )
     if cached_payload is not None:
-        return DetectedPatternsListResponse.model_validate(cached_payload)
+        result_items = cached_payload.get("result", [])
+        cached_patterns = [
+            DetectedPatternResponse(
+                pattern=item.get("pattern", ""),
+                category=item.get("category", pattern_type_lower),
+                window_start=item.get("window_start"),
+                window_end=item.get("window_end"),
+                confidence=float(item.get("confidence", 0.0)),
+                confirmed=bool(item.get("confirmed", False)),
+                signal=item.get("signal") or {},
+                pre_trend=item.get("pre_trend") or {},
+                post_trend=item.get("post_trend") or {},
+            )
+            for item in result_items
+        ]
+        return DetectedPatternsListResponse(
+            instrument=instrument_upper,
+            category=pattern_type_lower,
+            lookback_days=lookback_days,
+            count=len(cached_patterns),
+            patterns=cached_patterns,
+        )
 
     # Step 2: Cache miss -> fetch from database
     patterns_db = get_detected_patterns(pattern_type_lower, instrument_upper)
@@ -380,12 +409,31 @@ def get_detected_patterns_by_type(pattern_type: str, instrument: str) -> Detecte
         patterns=pattern_responses,
     )
 
-    # Step 3: Cache response for subsequent reads
+    # Step 3: Cache in canonical Kafka format: {stock_ticker, pattern_type, result:[...]}
+    payload_to_cache = {
+        "stock_ticker": instrument_upper,
+        "pattern_type": pattern_type_lower,
+        "result": [
+            {
+                "pattern": p.pattern,
+                "category": p.category,
+                "window_start": p.window_start,
+                "window_end": p.window_end,
+                "confidence": p.confidence,
+                "confirmed": p.confirmed,
+                "signal": p.signal or {},
+                "pre_trend": p.pre_trend or {},
+                "post_trend": p.post_trend or {},
+                "window_count": None,
+            }
+            for p in patterns_db
+        ],
+    }
     cache_detected_patterns(
         pattern_type=pattern_type_lower,
         instrument=instrument_upper,
         lookback_days=lookback_days,
-        payload=response.model_dump(mode="json"),
+        payload=payload_to_cache,
     )
 
     return response

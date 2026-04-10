@@ -78,33 +78,35 @@ class BatchAnalyzeResponse(BaseModel):
 
 
 class TrendInfo(BaseModel):
-    label: str
+    label: str = "sideways"
     strength: Optional[float] = None
     realized_move_pct: Optional[float] = None
 
 
 class SignalInfo(BaseModel):
-    confirmed: bool
-    structure_detected: bool
-    confidence: float
-    confidence_breakdown: Dict[str, Union[float, str]] = Field(default_factory=dict)
-    confidence_metadata: Dict[str, Union[float, str]] = Field(default_factory=dict)
+    confirmed: bool = False
+    structure_detected: Optional[bool] = None
+    confidence: float = 0.0
+    confidence_breakdown: Dict[str, Any] = Field(default_factory=dict)
+    confidence_metadata: Dict[str, Any] = Field(default_factory=dict)
+    pivots: Optional[Any] = None
+    direction: Optional[str] = None
 
 
 class DetectedPatternResponse(BaseModel):
-    id: int
-    analysis_id: str
-    instrument: str
-    timeframe: str
-    detected_at: datetime
+    id: Optional[int] = None
+    analysis_id: Optional[str] = None
+    instrument: Optional[str] = None
+    timeframe: Optional[str] = None
+    detected_at: Optional[datetime] = None
     pattern: str
     category: str
     pattern_type: Optional[str] = None
-    window_start: int
-    window_end: int
+    window_start: Optional[int] = None
+    window_end: Optional[int] = None
     confidence: float
     confirmed: bool
-    structure_detected: bool
+    structure_detected: Optional[bool] = None
     signal: SignalInfo
     pre_trend: TrendInfo
     post_trend: TrendInfo
@@ -123,4 +125,43 @@ class StockSearchResponse(BaseModel):
     companyName: str
     exchange: str
     isValid: bool
+
+
+# Alias for frontend routes
+SearchResultResponse = StockSearchResponse
+
+
+class ModeEnum(str, Enum):
+    CANDLESTICK = "candlestick"
+    CHART = "chart"
+    HARMONIC = "harmonic"
+
+
+class PopularStockItem(BaseModel):
+    ticker: str
+    companyName: str
+    exchange: str
+    lastPrice: float = 0.0
+    dailyChange: float = 0.0
+
+
+class PatternSummary(BaseModel):
+    name: str
+    confidence: float
+
+
+class StockAnalysisResponse(BaseModel):
+    ticker: str
+    companyName: str
+    exchange: str
+    pattern_type: ModeEnum
+    patterns: List[PatternSummary] = Field(default_factory=list)
+    patternName: List[str] = Field(default_factory=list)
+    confidenceScore: List[float] = Field(default_factory=list)
+    technicalContextScore: float = 0.0
+    trend: str = "neutral"
+    interpretation: str = ""
+    shortScore: float = 0.0
+    mediumScore: float = 0.0
+    longScore: float = 0.0
 
