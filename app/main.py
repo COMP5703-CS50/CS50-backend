@@ -30,6 +30,7 @@ _configure_logging()
 from app.services.ingestion_worker import periodic_ingestion_worker
 from app.services.database_service import init_db
 from app.services.kafka_financial_consumer import financial_price_consumer
+from app.services.kafka_pattern_consumer import pattern_consumer
 
 
 
@@ -43,6 +44,7 @@ async def lifespan(_: FastAPI):
     
     if settings.kafka_enabled:
         financial_price_consumer.start()
+        pattern_consumer.start()
     
     await periodic_ingestion_worker.start()
     
@@ -51,6 +53,7 @@ async def lifespan(_: FastAPI):
     # Shutdown
     if settings.kafka_enabled:
         financial_price_consumer.stop()
+        pattern_consumer.stop()
     
     await periodic_ingestion_worker.stop()
 

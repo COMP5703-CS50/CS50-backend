@@ -36,12 +36,12 @@ def _get_redis_client() -> Optional[Redis]:
         return None
 
 
-def _candles_cache_key(instrument: str, limit: int) -> str:
-    return f"safeguard:candles:{instrument.upper()}:limit_{limit}"
+def _candles_cache_key(instrument: str, timeframe: str, limit: int) -> str:
+    return f"safeguard:candles:{instrument.upper()}:{timeframe.lower()}:limit_{limit}"
 
 
-def _prices_cache_key(instrument: str, limit: int, offset: int) -> str:
-    return f"safeguard:prices:{instrument.upper()}:limit_{limit}:offset_{offset}"
+def _prices_cache_key(instrument: str, timeframe: str, limit: int, offset: int) -> str:
+    return f"safeguard:prices:{instrument.upper()}:{timeframe.lower()}:limit_{limit}:offset_{offset}"
 
 
 def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int) -> str:
@@ -51,13 +51,18 @@ def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int) 
     )
 
 
-def cache_candles(instrument: str, candles: list[Candle], ttl_seconds: int = 3600) -> None:
+def cache_candles(
+    instrument: str,
+    timeframe: str,
+    candles: list[Candle],
+    ttl_seconds: int = 3600,
+) -> None:
     client = _get_redis_client()
     if client is None:
         return
     
     try:
-        key = _candles_cache_key(instrument, len(candles))
+        key = _candles_cache_key(instrument, timeframe, len(candles))
         
         # Serialize candles to JSON
         data = json.dumps([c.model_dump(mode="json") for c in candles])
@@ -70,13 +75,13 @@ def cache_candles(instrument: str, candles: list[Candle], ttl_seconds: int = 360
         logger.warning(f"Failed to cache candles: {exc}")
 
 
-def get_candles_from_cache(instrument: str, limit: int) -> Optional[list[Candle]]:
+def get_candles_from_cache(instrument: str, timeframe: str, limit: int) -> Optional[list[Candle]]:
     client = _get_redis_client()
     if client is None:
         return None
     
     try:
-        key = _candles_cache_key(instrument, limit)
+        key = _candles_cache_key(instrument, timeframe, limit)
         data = client.get(key)
         
         if data is None:
@@ -94,7 +99,7 @@ def get_candles_from_cache(instrument: str, limit: int) -> Optional[list[Candle]
         return None
 
 
-def cache_prices(instrument: str, prices: dict, ttl_seconds: int = 3600) -> None:
+def cache_prices(instrument: str, timeframe: str, prices: dict, ttl_seconds: int = 3600) -> None:
     client = _get_redis_client()
     if client is None:
         return
@@ -103,7 +108,7 @@ def cache_prices(instrument: str, prices: dict, ttl_seconds: int = 3600) -> None
         # Use first price's limit and offset as key
         limit = prices.get("limit", 100)
         offset = prices.get("offset", 0)
-        key = _prices_cache_key(instrument, limit, offset)
+        key = _prices_cache_key(instrument, timeframe, limit, offset)
         
         # Serialize to JSON
         data = json.dumps(prices)
@@ -116,13 +121,13 @@ def cache_prices(instrument: str, prices: dict, ttl_seconds: int = 3600) -> None
         logger.warning(f"Failed to cache prices: {exc}")
 
 
-def get_prices_from_cache(instrument: str, limit: int, offset: int) -> Optional[dict]:
+def get_prices_from_cache(instrument: str, timeframe: str, limit: int, offset: int) -> Optional[dict]:
     client = _get_redis_client()
     if client is None:
         return None
 
     try:
-        key = _prices_cache_key(instrument, limit, offset)
+        key = _prices_cache_key(instrument, timeframe, limit, offset)
         data = client.get(key)
 
         if data is None:
