@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -94,7 +95,7 @@ class SignalInfo(BaseModel):
 
 
 class DetectedPatternResponse(BaseModel):
-    id: Optional[int] = None
+    id: Optional[UUID] = None
     analysis_id: Optional[str] = None
     instrument: Optional[str] = None
     timeframe: Optional[str] = None

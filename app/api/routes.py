@@ -226,9 +226,9 @@ def get_prices(instrument: str, timeframe: str = "1h", limit: int = 100, offset:
         "data": [
             {
                 "id": p.id,
-                "symbol": p.symbol,
-                "stock_name": p.stock_name,
-                "stock_exchange": p.stock_exchange,
+                "symbol": (p.stock.symbol if getattr(p, "stock", None) else instrument_upper),
+                "stock_name": (p.stock.stock_name if getattr(p, "stock", None) else None),
+                "stock_exchange": (p.stock.stock_exchange if getattr(p, "stock", None) else None),
                 "datetime": p.ts.isoformat(),
                 "open": p.open,
                 "high": p.high,
