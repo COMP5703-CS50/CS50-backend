@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import Boolean, Column, DateTime, Float, Index, Integer, JSON, String
+from sqlalchemy.dialects.postgresql import UUID
 
 from app.models.base import Base
 
@@ -8,7 +10,7 @@ from app.models.base import Base
 class DetectedPattern(Base):
     __tablename__ = "detected_patterns"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4, nullable=False)
     analysis_id = Column(String, nullable=False)
     instrument = Column(String, nullable=False)
     timeframe = Column(String, nullable=False)

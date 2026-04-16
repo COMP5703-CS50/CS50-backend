@@ -3,11 +3,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, TypeAlias
 from uuid import uuid4
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
-from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y
+from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Stock
 from app.models.schemas import Candle, Pattern, TrendDirection
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,58 @@ def get_db_session() -> Session:
     return SessionLocal()
 
 
+def _normalize_symbol(symbol: str) -> str:
+    """Normalize stock symbol to uppercase."""
+    return str(symbol).strip().upper()
+
+
+def insert_or_update_stock(
+    symbol: str,
+    stock_name: Optional[str] = None,
+    stock_exchange: Optional[str] = None,
+) -> Stock:
+    """
+    Insert or update a stock record. If stock with given symbol already exists, update it.
+    Otherwise, create a new record.
+
+    Returns the stock record (either newly created or updated).
+    """
+    session = get_db_session()
+    try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Try to find existing stock by symbol
+        existing_stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+
+        if existing_stock:
+            # Update existing stock record
+            if stock_name is not None:
+                existing_stock.stock_name = stock_name.strip() if stock_name else None
+            if stock_exchange is not None:
+                existing_stock.stock_exchange = stock_exchange.strip() if stock_exchange else None
+            existing_stock.updated_at = datetime.now(timezone.utc)
+            session.commit()
+            logger.debug(f"Updated stock record for symbol={symbol_upper}")
+            return existing_stock
+        else:
+            # Create new stock record
+            new_stock = Stock(
+                symbol=symbol_upper,
+                stock_name=stock_name.strip() if stock_name else None,
+                stock_exchange=stock_exchange.strip() if stock_exchange else None,
+            )
+            session.add(new_stock)
+            session.commit()
+            logger.debug(f"Created new stock record for symbol={symbol_upper}")
+            return new_stock
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error inserting or updating stock (%s): %s", symbol, exc)
+        raise
+    finally:
+        session.close()
+
+
 def insert_financial_price(
     timeframe: str,
     symbol: str,
@@ -64,32 +116,40 @@ def insert_financial_price(
     stock_name: Optional[str] = None,
     stock_exchange: Optional[str] = None,
 ) -> Optional[FinancialDataModel]:
+    """
+    Insert or update financial price data. Automatically creates or updates the associated stock record.
+    """
     model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     price: Optional[FinancialDataModel] = None
     try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Insert or update stock first
+        stock = insert_or_update_stock(
+            symbol=symbol_upper,
+            stock_name=stock_name,
+            stock_exchange=stock_exchange,
+        )
+
         # Check if record already exists
         existing = session.query(model).filter(
-            model.symbol == symbol,
+            model.stock_id == stock.id,
             model.ts == datetime_val,
         ).first()
 
         if existing:
             # Update existing record
-            existing.stock_name = stock_name
-            existing.stock_exchange = stock_exchange
             existing.open = open_price
             existing.high = high_price
             existing.low = low_price
             existing.close = close_price
             existing.volume = volume
-            logger.debug(f"Updated financial price for {symbol} at {datetime_val}")
+            logger.debug(f"Updated financial price for {symbol_upper} at {datetime_val}")
         else:
             # Create new record
             price = model(
-                symbol=symbol,
-                stock_name=stock_name,
-                stock_exchange=stock_exchange,
+                stock_id=stock.id,
                 ts=datetime_val,
                 open=open_price,
                 high=high_price,
@@ -100,7 +160,7 @@ def insert_financial_price(
             session.add(price)
             logger.debug(
                 "Inserted new financial price for %s at %s (%s)",
-                symbol,
+                symbol_upper,
                 datetime_val,
                 _normalize_timeframe(timeframe),
             )
@@ -128,9 +188,17 @@ def get_financial_prices(
     model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Find stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        if stock is None:
+            logger.debug("Stock not found for symbol=%s", symbol_upper)
+            return []
+
         stmt = (
             select(model)
-            .where(model.symbol == symbol)
+            .where(model.stock_id == stock.id)
             .order_by(model.ts.desc())
             .limit(limit)
             .offset(offset)
@@ -164,9 +232,17 @@ def delete_old_prices(symbol: str, timeframe: str = "1h", keep_days: int = 365) 
     model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     try:
-        cutoff_date = datetime.utcnow() - timedelta(days=keep_days)
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Find stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        if stock is None:
+            logger.debug("Stock not found for symbol=%s", symbol_upper)
+            return 0
+
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=keep_days)
         stmt = select(model).where(
-            model.symbol == symbol,
+            model.stock_id == stock.id,
             model.ts < cutoff_date,
         )
         records = session.execute(stmt).scalars().all()
@@ -382,7 +458,7 @@ def get_detected_patterns(
 
     session = get_db_session()
     try:
-        cutoff_date = datetime.utcnow() - timedelta(days=days_lookback)
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=days_lookback)
         stmt = (
             select(DetectedPattern)
             .where(
@@ -418,42 +494,104 @@ def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
     if not query:
         return None
 
-    model = _get_financial_model_for_timeframe(timeframe)
-    
     session = get_db_session()
     try:
         symbol_upper = query.upper().strip()
         
-        # Query for the stock by symbol, get the most recent record
-        stmt = (
-            select(model)
-            .where(model.symbol == symbol_upper)
-            .order_by(model.ts.desc())
-            .limit(1)
-        )
-        result = session.execute(stmt).scalars().first()
-        
-        if result is None:
-            logger.debug("Stock search: %s not found for timeframe=%s", symbol_upper, timeframe)
+        # Query for the stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+
+        if stock is None:
+            logger.debug("Stock search: %s not found", symbol_upper)
             return None
         
         # Return stock information
         stock_info = {
-            "ticker": result.symbol,
-            "companyName": result.stock_name or symbol_upper,
-            "exchange": result.stock_exchange or "UNKNOWN",
+            "ticker": stock.symbol,
+            "companyName": stock.stock_name or symbol_upper,
+            "exchange": stock.stock_exchange or "UNKNOWN",
             "isValid": True,
         }
         
         logger.debug(
-            "Stock search: Found %s - %s (timeframe=%s)",
+            "Stock search: Found %s - %s",
             symbol_upper,
-            result.stock_name,
-            timeframe,
+            stock.stock_name,
         )
         return stock_info
     except Exception as exc:
-        logger.error("Error searching for stock %s (%s): %s", query, timeframe, exc)
+        logger.error("Error searching for stock %s: %s", query, exc)
         return None
+    finally:
+        session.close()
+
+
+def get_pattern_signals_by_ticker_and_category(
+    ticker: str,
+    category: str,
+) -> list[dict[str, Any]]:
+    """
+    Fetch pattern signal rows for a ticker/category pair.
+
+    Returned keys per row:
+    - stock_ticker
+    - stock_name
+    - pattern_name
+    - pattern_category
+    - signal_direction
+    - confidence_score
+    - created_at
+    """
+    ticker_upper = ticker.strip().upper()
+    category_lower = category.strip().lower()
+    if not ticker_upper or not category_lower:
+        return []
+
+    session = get_db_session()
+    try:
+        stmt = text(
+            """
+            SELECT
+                dp.instrument AS stock_ticker,
+                COALESCE(s.stock_name, dp.instrument) AS stock_name,
+                dp.pattern AS pattern_name,
+                dp.category AS pattern_category,
+                COALESCE(
+                    dp.signal ->> 'direction',
+                    NULLIF(dp.pattern_type, ''),
+                    CASE
+                        WHEN LOWER(dp.pattern) LIKE '%bullish%' THEN 'bullish'
+                        WHEN LOWER(dp.pattern) LIKE '%bearish%' THEN 'bearish'
+                        ELSE 'neutral'
+                    END
+                ) AS signal_direction,
+                dp.confidence AS confidence_score,
+                dp.detected_at AS created_at
+            FROM detected_patterns AS dp
+            LEFT JOIN stocks AS s
+                ON s.symbol = dp.instrument
+            WHERE dp.instrument = :ticker
+              AND dp.category = :category
+            ORDER BY dp.detected_at DESC
+            """
+        )
+
+        rows = session.execute(
+            stmt,
+            {
+                "ticker": ticker_upper,
+                "category": category_lower,
+            },
+        ).mappings().all()
+
+        return [dict(row) for row in rows]
+    except Exception as exc:
+        logger.error(
+            "Error fetching pattern signals for %s (%s): %s",
+            ticker_upper,
+            category_lower,
+            exc,
+        )
+        return []
     finally:
         session.close()

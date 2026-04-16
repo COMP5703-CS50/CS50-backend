@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from app.models.schemas import (
     ModeEnum,
@@ -10,6 +11,7 @@ from app.models.schemas import (
     SearchResultResponse,
     StockAnalysisResponse,
 )
+from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.auth_service import get_current_user
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, search_stocks
 
@@ -71,6 +73,34 @@ def stock_analysis(
             detail=f"No {pattern_type.value} patterns found for {ticker.upper()}",
         )
     return result
+
+
+@router.get("/stocks/{ticker}/export")
+def export_stock_pattern_signals_csv(
+    ticker: str,
+    category: str = Query(
+        "short",
+        description="short | medium | long  (or candlestick | chart | harmonic)",
+    ),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> StreamingResponse:
+    mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
+    if mapped_mode is None:
+        raise HTTPException(
+            status_code=422,
+            detail="category must be one of: short, medium, long, candlestick, chart, harmonic",
+        )
+
+    normalized_ticker = ticker.strip().upper()
+    normalized_category = mapped_mode.value
+    csv_content = build_pattern_signals_csv(
+        ticker=normalized_ticker,
+        category=normalized_category,
+    )
+
+    filename = f"{normalized_ticker}_{normalized_category}_signals.csv"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
 
 
 @router.post("/auth/login")

@@ -6,7 +6,9 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 
+from app.models import Stock
 from app.models.financial_data import FinancialData1H
 from app.models.schemas import (
     ModeEnum,
@@ -24,7 +26,8 @@ from app.services.cache_service import (
     cache_detected_patterns,
 )
 from app.services.context_engine import classify_context
-from app.services.database_service import get_db_session, get_detected_patterns
+from app.services.context_score_service import compute_technical_context_score, direction_of_pattern
+from app.services.database_service import get_db_session, get_detected_patterns, search_stock
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -62,9 +65,6 @@ _MODE_CONFIG: dict[ModeEnum, tuple[str, int]] = {
     ModeEnum.HARMONIC: ("harmonic", 300),
 }
 
-_POSITIVE_HINTS = ("Bullish", "Double Bottom", "Morning Star", "Ascending", "Hammer", "Inverted Hammer", "Cup")
-_NEGATIVE_HINTS = ("Bearish", "Double Top", "Evening Star", "Descending", "Shooting Star", "Head And Shoulders")
-
 _STATIC_CHANGES: dict[str, float] = {"AAPL": 0.187, "TSLA": -0.05, "NVDA": 0.234, "AMZN": 0.123}
 
 
@@ -83,18 +83,11 @@ def _get_exchange(ticker: str, db_exchange: Optional[str] = None) -> str:
 
 
 def _direction_of(pattern_name: str) -> float:
-    if any(h in pattern_name for h in _POSITIVE_HINTS):
-        return 1.0
-    if any(h in pattern_name for h in _NEGATIVE_HINTS):
-        return -1.0
-    return 0.0
+    return direction_of_pattern(pattern_name)
 
 
 def _compute_technical_context_score(patterns: list) -> float:
-    if not patterns:
-        return 0.0
-    total = sum((p.confidence / 100.0) * _direction_of(p.pattern) for p in patterns)
-    return round(total / len(patterns), 3)
+    return compute_technical_context_score(patterns)
 
 
 def _format_pattern_name(raw: str) -> str:
@@ -153,13 +146,16 @@ def get_popular_stocks() -> list[PopularStockItem]:
         for ticker in _POPULAR_TICKERS:
             stmt = (
                 select(FinancialData1H)
-                .where(FinancialData1H.symbol == ticker)
+                .options(joinedload(FinancialData1H.stock))
+                .join(Stock, FinancialData1H.stock_id == Stock.id)
+                .where(Stock.symbol == ticker)
                 .order_by(FinancialData1H.ts.desc())
                 .limit(2)
             )
             rows = session.execute(stmt).scalars().all()
             if len(rows) >= 2:
                 current, previous = rows[0], rows[1]
+                current_stock = current.stock or None
                 change = (
                     (current.close - previous.close) / previous.close
                     if previous.close
@@ -167,17 +163,18 @@ def get_popular_stocks() -> list[PopularStockItem]:
                 )
                 items.append(PopularStockItem(
                     ticker=ticker,
-                    companyName=_get_company_name(ticker, current.stock_name),
-                    exchange=_get_exchange(ticker, current.stock_exchange),
+                    companyName=_get_company_name(ticker, current_stock.stock_name if current_stock else None),
+                    exchange=_get_exchange(ticker, current_stock.stock_exchange if current_stock else None),
                     lastPrice=current.close,
                     dailyChange=round(change, 4),
                 ))
             elif len(rows) == 1:
                 current = rows[0]
+                current_stock = current.stock or None
                 items.append(PopularStockItem(
                     ticker=ticker,
-                    companyName=_get_company_name(ticker, current.stock_name),
-                    exchange=_get_exchange(ticker, current.stock_exchange),
+                    companyName=_get_company_name(ticker, current_stock.stock_name if current_stock else None),
+                    exchange=_get_exchange(ticker, current_stock.stock_exchange if current_stock else None),
                     lastPrice=current.close,
                     dailyChange=0.0,
                 ))
@@ -331,6 +328,10 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
 
 def search_stocks(query: str) -> SearchResultResponse:
     ticker = query.strip().upper()
+    db_result = search_stock(ticker)
+    if db_result is not None:
+        return SearchResultResponse(**db_result)
+
     info = _KNOWN_STOCKS.get(ticker)
     return SearchResultResponse(
         ticker=ticker,
