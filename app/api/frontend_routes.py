@@ -75,7 +75,7 @@ def stock_analysis(
     return result
 
 
-@router.get("/stocks/{ticker}/signals/export")
+@router.get("/stocks/{ticker}/export")
 def export_stock_pattern_signals_csv(
     ticker: str,
     category: str = Query(
