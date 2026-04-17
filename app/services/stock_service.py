@@ -57,7 +57,8 @@ _KNOWN_STOCKS: dict[str, tuple[str, str]] = {
     "ETHUSD": ("Ethereum USD", "CRYPTO"),
 }
 
-_POPULAR_TICKERS: list[str] = ["AAPL", "TSLA", "NVDA", "AMZN"]
+# Fallback list used when no search history exists yet
+_POPULAR_FALLBACK: list[str] = ["AAPL", "TSLA", "NVDA", "AMZN"]
 
 _MODE_CONFIG: dict[ModeEnum, tuple[str, int]] = {
     ModeEnum.CANDLESTICK: ("candlestick", 100),
@@ -66,6 +67,10 @@ _MODE_CONFIG: dict[ModeEnum, tuple[str, int]] = {
 }
 
 _STATIC_CHANGES: dict[str, float] = {"AAPL": 0.187, "TSLA": -0.05, "NVDA": 0.234, "AMZN": 0.123}
+
+# Redis sorted-set key that tracks how many times each ticker has been searched.
+# Members = ticker symbols, scores = search counts (incremented on every search).
+_SEARCH_COUNTS_KEY = "safeguard:search_counts"
 
 
 def _get_company_name(ticker: str, db_name: Optional[str] = None) -> str:
@@ -91,24 +96,12 @@ def _compute_technical_context_score(patterns: list) -> float:
 
 
 def _format_pattern_name(raw: str) -> str:
-    """
-    Convert CS50 engine class names to human-readable display names.
-    Examples:
-      'DojiCandlestickPattern'              -> 'Doji Candlestick'
-      'BatHarmonicPattern'                  -> 'Bat Harmonic'
-      'CypherHarmonicPattern'               -> 'Cypher Harmonic'
-      'AscendingTriangleChartPattern'       -> 'Ascending Triangle Chart'
-      'BullishEngulfingCandlestickPattern'  -> 'Bullish Engulfing Candlestick'
-    """
-    # Strip trailing "Pattern" only
     name = re.sub(r'Pattern$', '', raw)
-    # Split CamelCase into individual words
     words = re.findall(r'[A-Z][a-z]+', name)
     return ' '.join(words) if words else raw
 
 
 def _format_trend(raw: str) -> str:
-    """Convert internal trend value to display-ready label."""
     mapping = {"up": "Bullish", "down": "Bearish", "neutral": "Neutral"}
     return mapping.get(raw.lower(), raw.capitalize())
 
@@ -124,13 +117,36 @@ def _static_popular(ticker: str) -> PopularStockItem:
     )
 
 
+def _increment_search_count(ticker: str) -> None:
+    from app.services.cache_service import _get_redis_client
+    client = _get_redis_client()
+    if client is None:
+        return
+    try:
+        client.zincrby(_SEARCH_COUNTS_KEY, 1, ticker.upper())
+    except Exception as exc:
+        logger.warning("Failed to increment search count for %s: %s", ticker, exc)
+
+
+def _get_top_searched_tickers(n: int = 4) -> list[str]:
+    from app.services.cache_service import _get_redis_client
+    client = _get_redis_client()
+    if client is None:
+        return []
+    try:
+        results = client.zrevrange(_SEARCH_COUNTS_KEY, 0, n - 1)
+        return [t.upper() for t in results] if results else []
+    except Exception as exc:
+        logger.warning("Failed to fetch top searched tickers: %s", exc)
+        return []
+
+
 def get_popular_stocks() -> list[PopularStockItem]:
-    """Try Redis cache, then DB for recent prices; fall back to static list."""
-    # Check Redis first
     from app.services.cache_service import _get_redis_client
     import json
     client = _get_redis_client()
     cache_key = "safeguard:popular_stocks"
+
     if client is not None:
         try:
             cached = client.get(cache_key)
@@ -140,10 +156,20 @@ def get_popular_stocks() -> list[PopularStockItem]:
         except Exception as exc:
             logger.warning("Redis popular_stocks cache read failed: %s", exc)
 
+    # Use most-searched tickers; pad with fallback list to fill up to 4
+    active_tickers = _get_top_searched_tickers(4)
+    if len(active_tickers) < 4:
+        for t in _POPULAR_FALLBACK:
+            if t not in active_tickers:
+                active_tickers.append(t)
+            if len(active_tickers) == 4:
+                break
+    tickers = active_tickers[:4]
+
     items: list[PopularStockItem] = []
     session = get_db_session()
     try:
-        for ticker in _POPULAR_TICKERS:
+        for ticker in tickers:
             stmt = (
                 select(FinancialData1H)
                 .options(joinedload(FinancialData1H.stock))
@@ -186,7 +212,7 @@ def get_popular_stocks() -> list[PopularStockItem]:
     finally:
         session.close()
 
-    result = items if items else [_static_popular(t) for t in _POPULAR_TICKERS]
+    result = items if items else [_static_popular(t) for t in tickers]
 
     if client is not None:
         try:
@@ -201,7 +227,6 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
     category, _ = _MODE_CONFIG.get(pattern_type, ("candlestick", 100))
     ticker_upper = ticker.upper()
 
-    # Determine lookback days (mirrors routes.py logic)
     if category == "candlestick":
         lookback_days = settings.pattern_lookback_candlestick_days
     elif category == "chart":
@@ -209,7 +234,6 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
     else:
         lookback_days = settings.pattern_lookback_harmonic_days
 
-    # Step 1: Try Redis cache (canonical Kafka format: {stock_ticker, pattern_type, result:[...]})
     cached_payload = get_detected_patterns_from_cache(
         pattern_type=category,
         instrument=ticker_upper,
@@ -219,7 +243,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
         result_items = cached_payload.get("result", [])
         if not result_items:
             return None
-        # Convert cached result items to lightweight objects for downstream logic
+
         class _P:
             def __init__(self, d: dict):
                 self.pattern = d.get("pattern", "")
@@ -232,11 +256,10 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
                 self.signal = d.get("signal") or {}
                 self.pre_trend = d.get("pre_trend") or {}
                 self.post_trend = d.get("post_trend") or {}
+
         db_patterns = [_P(item) for item in result_items]
     else:
-        # Step 2: DB
         db_patterns = get_detected_patterns(category, ticker_upper)
-        # Step 3: cache in canonical Kafka format: {stock_ticker, pattern_type, result:[...]}
         if db_patterns:
             try:
                 payload_to_cache = {
@@ -266,6 +289,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
                 )
             except Exception as exc:
                 logger.warning("Failed to cache patterns for %s: %s", ticker_upper, exc)
+
     if not db_patterns:
         return None
 
@@ -289,7 +313,6 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
         return None
 
     _, _, short_score, medium_score, long_score = classify_context(pattern_objs)
-
     technical_context_score = _compute_technical_context_score(db_patterns)
 
     top = db_patterns[0]
@@ -328,6 +351,10 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
 
 def search_stocks(query: str) -> SearchResultResponse:
     ticker = query.strip().upper()
+
+    # Track every search so popular stocks reflects real usage
+    _increment_search_count(ticker)
+
     db_result = search_stock(ticker)
     if db_result is not None:
         return SearchResultResponse(**db_result)

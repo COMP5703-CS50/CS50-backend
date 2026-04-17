@@ -62,17 +62,6 @@ def health_check() -> dict:
 
 @router.get("/stocks/search", response_model=StockSearchResponse)
 def search_stock_endpoint(query: str, timeframe: str = "1h") -> StockSearchResponse:
-    """
-    Search for a stock by ticker symbol.
-    
-    Query parameters:
-    - query: Stock ticker symbol (e.g., "AAPL")
-    
-    Returns:
-    - StockSearchResponse with ticker, companyName, exchange, and isValid fields
-    
-    Example: GET /api/stocks/search?query=AAPL
-    """
     _KNOWN = {
         "AAPL": ("Apple Inc.", "NASDAQ"), "MSFT": ("Microsoft Corporation", "NASDAQ"),
         "GOOGL": ("Alphabet Inc.", "NASDAQ"), "GOOG": ("Alphabet Inc.", "NASDAQ"),
@@ -258,7 +247,6 @@ def ingestion_status() -> dict:
 
 @router.get("/kafka/status")
 def kafka_status() -> dict:
-    """Get Kafka consumer status"""
     if not settings.kafka_enabled:
         return {
             "enabled": False,
@@ -304,15 +292,6 @@ async def ingestion_run_now() -> dict:
 
 @router.get("/patterns/{pattern_type}/{instrument}", response_model=DetectedPatternsListResponse)
 def get_detected_patterns_by_type(pattern_type: str, instrument: str) -> DetectedPatternsListResponse:
-    """
-    Retrieve detected patterns from the database.
-    
-    Pattern types: candlestick, chart, harmonic
-    Lookback periods are configurable via environment variables:
-    - PATTERN_LOOKBACK_CANDLESTICK_DAYS (default: 1)
-    - PATTERN_LOOKBACK_CHART_DAYS (default: 60)
-    - PATTERN_LOOKBACK_HARMONIC_DAYS (default: 365)
-    """
     pattern_type_lower = pattern_type.lower()
     
     # Validate pattern type

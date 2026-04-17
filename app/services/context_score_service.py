@@ -42,7 +42,6 @@ def _value(item: Any, *keys: str) -> Any:
 
 
 def compute_technical_context_score(patterns: list[Any]) -> float:
-    """Shared technical context score logic used by stock analysis and CSV export."""
     if not patterns:
         return 0.0
 

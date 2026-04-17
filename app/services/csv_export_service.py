@@ -68,7 +68,6 @@ def _rows_to_csv(rows: list[dict[str, Any]]) -> str:
 
 
 def build_pattern_signals_csv(ticker: str, category: str) -> str:
-    """Fetch pattern signals and return a CSV document as a string."""
     rows = get_pattern_signals_by_ticker_and_category(ticker=ticker, category=category)
     logger.debug(
         "Prepared CSV export rows=%d ticker=%s category=%s",

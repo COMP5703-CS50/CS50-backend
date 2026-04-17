@@ -53,7 +53,6 @@ def get_db_session() -> Session:
 
 
 def _normalize_symbol(symbol: str) -> str:
-    """Normalize stock symbol to uppercase."""
     return str(symbol).strip().upper()
 
 
@@ -62,12 +61,6 @@ def insert_or_update_stock(
     stock_name: Optional[str] = None,
     stock_exchange: Optional[str] = None,
 ) -> Stock:
-    """
-    Insert or update a stock record. If stock with given symbol already exists, update it.
-    Otherwise, create a new record.
-
-    Returns the stock record (either newly created or updated).
-    """
     session = get_db_session()
     try:
         symbol_upper = _normalize_symbol(symbol)
@@ -116,9 +109,6 @@ def insert_financial_price(
     stock_name: Optional[str] = None,
     stock_exchange: Optional[str] = None,
 ) -> Optional[FinancialDataModel]:
-    """
-    Insert or update financial price data. Automatically creates or updates the associated stock record.
-    """
     model = _get_financial_model_for_timeframe(timeframe)
     session = get_db_session()
     price: Optional[FinancialDataModel] = None
@@ -311,7 +301,7 @@ def insert_detected_patterns(
             }
             post_trend_payload = {
                 "label": pattern.metadata.get("posttrend_label") or post_trend.value,
-                "strength": pattern.metadata.get("post_trend_strength"),
+                "strength": pattern.metadata.get("posttrend_strength"),
                 "realized_move_pct": pattern.metadata.get("realized_move_pct"),
             }
 
@@ -358,17 +348,6 @@ def _parse_detected_at(value: Any) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _default_pattern_timeframe_for_category(category: str) -> str:
-    normalized = category.strip().lower()
-    if normalized == "harmonic":
-        return "1y"
-    if normalized == "chart":
-        return "5d"
-    if normalized == "candlestick":
-        return "1h"
-    return "1h"
-
-
 def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
     instrument = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
     if not instrument:
@@ -378,63 +357,78 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
     if not category:
         raise ValueError("Kafka pattern payload missing pattern_type/category")
 
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        logger.debug("Pattern payload for %s has no dict result payload", instrument)
+    results = payload.get("result")
+    if not isinstance(results, list) or not results:
+        logger.debug("Pattern payload for %s has no result entries", instrument)
         return 0
 
+    default_timeframe = str(payload.get("timeframe") or "1h").strip().lower() or "1h"
     default_analysis_id = str(payload.get("analysis_id") or f"kafka-{category}-{uuid4().hex}")
 
     session = get_db_session()
     try:
-        pattern_name = str(result.get("pattern") or "").strip()
-        if not pattern_name:
-            logger.warning("Skipping pattern result without pattern name for %s", instrument)
+        rows: list[DetectedPattern] = []
+        for idx, item in enumerate(results):
+            if not isinstance(item, dict):
+                logger.warning("Skipping non-dict pattern result at index=%d for %s", idx, instrument)
+                continue
+
+            pattern_name = str(item.get("pattern") or "").strip()
+            if not pattern_name:
+                logger.warning("Skipping pattern result without pattern name index=%d for %s", idx, instrument)
+                continue
+
+            entry_category = str(item.get("category") or category).strip().lower() or category
+            entry_timeframe = str(item.get("timeframe") or default_timeframe).strip().lower() or default_timeframe
+            signal_payload = item.get("signal") if isinstance(item.get("signal"), dict) else {}
+            pre_trend_payload = item.get("pre_trend") if isinstance(item.get("pre_trend"), dict) else {}
+            post_trend_payload = item.get("post_trend") if isinstance(item.get("post_trend"), dict) else {}
+
+            confirmed = bool(item.get("confirmed", signal_payload.get("confirmed", True)))
+            confidence = float(item.get("confidence", signal_payload.get("confidence", 0.0)))
+            structure_detected = bool(signal_payload.get("structure_detected", confirmed))
+
+            window_start_raw = item.get("window_start", 0)
+            window_end_raw = item.get("window_end", window_start_raw if window_start_raw is not None else 0)
+
+            window_start = int(window_start_raw) if window_start_raw is not None else 0
+            window_end = int(window_end_raw) if window_end_raw is not None else window_start
+
+            row_analysis_id = str(item.get("analysis_id") or default_analysis_id)
+            detected_at = _parse_detected_at(
+                item.get("detected_at")
+                or item.get("timestamp")
+                or payload.get("detected_at")
+                or payload.get("timestamp")
+            )
+
+            rows.append(
+                DetectedPattern(
+                    analysis_id=row_analysis_id,
+                    instrument=instrument,
+                    timeframe=entry_timeframe,
+                    detected_at=detected_at,
+                    pattern=pattern_name,
+                    category=entry_category,
+                    pattern_type=str(item.get("pattern_type") or category),
+                    window_start=window_start,
+                    window_end=window_end,
+                    confidence=confidence,
+                    confirmed=confirmed,
+                    structure_detected=structure_detected,
+                    signal=signal_payload,
+                    pre_trend=pre_trend_payload,
+                    post_trend=post_trend_payload,
+                )
+            )
+
+        if not rows:
             return 0
 
-        entry_category = str(result.get("category") or category).strip().lower() or category
-        entry_timeframe = _default_pattern_timeframe_for_category(entry_category)
-        signal_payload = result.get("signal") if isinstance(result.get("signal"), dict) else {}
-        pre_trend_payload = result.get("pre_trend") if isinstance(result.get("pre_trend"), dict) else {}
-        post_trend_payload = result.get("post_trend") if isinstance(result.get("post_trend"), dict) else {}
-
-        confirmed = bool(result.get("confirmed", signal_payload.get("confirmed", True)))
-        confidence = float(result.get("confidence", signal_payload.get("confidence", 0.0)))
-        structure_detected = bool(signal_payload.get("structure_detected", confirmed))
-
-        window_start_raw = result.get("window_start", 0)
-        window_end_raw = result.get("window_end", window_start_raw if window_start_raw is not None else 0)
-
-        window_start = int(window_start_raw) if window_start_raw is not None else 0
-        window_end = int(window_end_raw) if window_end_raw is not None else window_start
-
-        row_analysis_id = str(result.get("analysis_id") or default_analysis_id)
-        detected_at = _parse_detected_at(
-            result.get("detected_at") or result.get("timestamp") or payload.get("detected_at") or payload.get("timestamp")
-        )
-
-        row = DetectedPattern(
-            analysis_id=row_analysis_id,
-            instrument=instrument,
-            timeframe=entry_timeframe,
-            detected_at=detected_at,
-            pattern=pattern_name,
-            category=entry_category,
-            pattern_type=str(result.get("pattern_type") or category),
-            window_start=window_start,
-            window_end=window_end,
-            confidence=confidence,
-            confirmed=confirmed,
-            structure_detected=structure_detected,
-            signal=signal_payload,
-            pre_trend=pre_trend_payload,
-            post_trend=post_trend_payload,
-        )
-
-        session.add(row)
+        session.add_all(rows)
         session.commit()
-        logger.debug("Inserted 1 kafka detected pattern for %s (%s)", instrument, category)
-        return 1
+        logger.debug("Inserted %d kafka detected patterns for %s (%s)", len(rows), instrument, category)
+        return len(rows)
     except Exception:
         session.rollback()
         raise
@@ -487,10 +481,6 @@ def get_detected_patterns(
 
 
 def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
-    """
-    Search for a stock by ticker symbol.
-    Returns stock information if found, None otherwise.
-    """
     if not query:
         return None
 
@@ -530,18 +520,6 @@ def get_pattern_signals_by_ticker_and_category(
     ticker: str,
     category: str,
 ) -> list[dict[str, Any]]:
-    """
-    Fetch pattern signal rows for a ticker/category pair.
-
-    Returned keys per row:
-    - stock_ticker
-    - stock_name
-    - pattern_name
-    - pattern_category
-    - signal_direction
-    - confidence_score
-    - created_at
-    """
     ticker_upper = ticker.strip().upper()
     category_lower = category.strip().lower()
     if not ticker_upper or not category_lower:

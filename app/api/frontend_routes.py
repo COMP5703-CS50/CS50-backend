@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query  # Depends removed: auth disabled
 from fastapi.responses import StreamingResponse
 
 from app.models.schemas import (
@@ -12,8 +12,11 @@ from app.models.schemas import (
     StockAnalysisResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
-from app.services.auth_service import get_current_user
+# from app.services.auth_service import get_current_user  # AUTH DISABLED: frontend hasn't integrated yet
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, search_stocks
+
+# Stub user for all protected endpoints while auth is disabled
+_STUB_USER: dict = {"sub": "dev-stub", "email": "dev@safeguard.ai", "name": "Dev User"}
 
 router = APIRouter()
 
@@ -30,7 +33,8 @@ _MODE_PARAM_MAP: dict[str, ModeEnum] = {
 
 
 @router.get("/me")
-def me(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def me() -> dict[str, Any]:  # AUTH DISABLED
+    current_user = _STUB_USER
     return {
         "sub": current_user.get("sub"),
         "email": current_user.get("email"),
@@ -39,17 +43,14 @@ def me(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, An
 
 
 @router.get("/stocks/popular", response_model=list[PopularStockItem])
-def popular_stocks(
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> list[PopularStockItem]:
+def popular_stocks() -> list[PopularStockItem]:  # AUTH DISABLED
     return get_popular_stocks()
 
 
 @router.get("/stocks/search", response_model=SearchResultResponse)
 def search_stock_frontend(
     q: str = Query(..., min_length=1),
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> SearchResultResponse:
+) -> SearchResultResponse:  # AUTH DISABLED
     return search_stocks(q)
 
 
@@ -57,14 +58,7 @@ def search_stock_frontend(
 def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> StockAnalysisResponse:
-    """
-    Frontend calls this with ?mode=short|medium|long
-    'short'  → candlestick patterns
-    'medium' → chart patterns
-    'long'   → harmonic patterns
-    """
+) -> StockAnalysisResponse:  # AUTH DISABLED
     pattern_type = _MODE_PARAM_MAP.get(mode.lower(), ModeEnum.CANDLESTICK)
     result = get_stock_analysis(ticker, pattern_type)
     if result is None:
@@ -82,8 +76,7 @@ def export_stock_pattern_signals_csv(
         "short",
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> StreamingResponse:
+) -> StreamingResponse:  # AUTH DISABLED
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:
         raise HTTPException(

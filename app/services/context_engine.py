@@ -73,12 +73,6 @@ def classify_context(
     max_patterns: int = 5,
     pre_trend: Optional[TrendDirection] = None,
 ) -> tuple[TechnicalContext, float, float, float, float]:
-    """
-    Buckets: s=candlestick, m=chart, l=harmonic
-    long_score  = 0.5*l + 0.3*m + 0.2*s
-    short_score = 0.5*s + 0.3*m + 0.2*l
-    final = ceil((long_score + short_score) / 2) + pre_trend nudge
-    """
     if not patterns:
         return TechnicalContext.NEUTRAL, 50.0, 0.0, 0.0, 0.0
 
