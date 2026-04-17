@@ -1,9 +1,3 @@
-"""
-End-to-End Pipeline Tests: Analysis → Kafka → Backend → DB → Redis → Frontend
-Covers every hop in the data pipeline from backend's perspective.
-Auth is disabled in frontend_routes.py so all endpoint tests run without tokens.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -83,10 +77,8 @@ def _mock_kafka_financial_message(ticker: str = "AAPL", timeframe: str = "1h") -
 # SECTION 1: KAFKA CONSUMER TESTS (2 consumers × 3 tests each)
 
 class TestKafkaPatternConsumer:
-    """Tests for Kafka pattern consumer: candlestick/chart/harmonic topics"""
 
     def test_pattern_message_parsed_and_inserted(self):
-        """Valid JSON pattern message is parsed and written to DB"""
         raw = _mock_kafka_pattern_message("MSFT")
         with patch(
             "app.services.kafka_pattern_base_consumer.insert_detected_patterns_from_kafka_payload",
@@ -106,7 +98,6 @@ class TestKafkaPatternConsumer:
         assert payload_arg["stock_ticker"] == "MSFT"
 
     def test_pattern_cache_cleared_after_insert(self):
-        """Redis cache is invalidated for the instrument after DB insert"""
         raw = _mock_kafka_pattern_message("TSLA")
         with patch(
             "app.services.kafka_pattern_base_consumer.insert_detected_patterns_from_kafka_payload",
@@ -121,14 +112,12 @@ class TestKafkaPatternConsumer:
         mock_clear.assert_called_once_with("TSLA")
 
     def test_malformed_json_increments_failed_count(self):
-        """Malformed JSON is rejected gracefully, messages_failed stays accurate"""
         from app.services.kafka_pattern_base_consumer import BasePatternConsumer
         consumer = BasePatternConsumer("candlestick", "test-group", "candlestick")
         result = consumer._process_message("{ not valid json }")
         assert result is False
 
     def test_consumer_status_structure(self):
-        """Consumer status dict has all required keys"""
         from app.services.kafka_pattern_base_consumer import BasePatternConsumer
         consumer = BasePatternConsumer("chart", "test-group-chart", "chart")
         status = consumer.status()
@@ -136,7 +125,6 @@ class TestKafkaPatternConsumer:
             assert key in status
 
     def test_all_pattern_types_have_consumers(self):
-        """PatternConsumersManager manages candlestick, chart, and harmonic consumers"""
         from app.services.kafka_pattern_consumer import pattern_consumer
         status = pattern_consumer.status()
         assert "consumers" in status
@@ -144,7 +132,6 @@ class TestKafkaPatternConsumer:
             assert ptype in status["consumers"]
 
     def test_pattern_consumer_manager_aggregates_counts(self):
-        """Manager totals messages_processed across all sub-consumers"""
         from app.services.kafka_pattern_consumer import PatternConsumersManager
         mgr = PatternConsumersManager()
         # Manually inject mock sub-consumers
@@ -157,10 +144,7 @@ class TestKafkaPatternConsumer:
 
 
 class TestKafkaFinancialConsumer:
-    """Tests for Kafka financial price consumer: 1h/1m/1y topics"""
-
     def test_financial_consumer_manager_covers_all_timeframes(self):
-        """FinancialPriceConsumersManager has consumers for 1h, 1m, 1y"""
         from app.services.kafka_financial_consumer import financial_price_consumer
         status = financial_price_consumer.status()
         assert "consumers" in status
@@ -168,7 +152,6 @@ class TestKafkaFinancialConsumer:
             assert tf in status["consumers"]
 
     def test_financial_consumer_status_keys(self):
-        """Each timeframe consumer exposes required status fields"""
         from app.services.kafka_financial_consumer import financial_price_consumer
         status = financial_price_consumer.status()
         for tf, tf_status in status["consumers"].items():
@@ -176,13 +159,11 @@ class TestKafkaFinancialConsumer:
                 assert key in tf_status, f"Missing key '{key}' in {tf} consumer status"
 
     def test_financial_consumer_not_running_before_start(self):
-        """Consumer is not running before .start() is called"""
         from app.services.kafka_financial_1h_consumer import financial_price_1h_consumer
         # The consumer should not be running in test context (no Kafka)
         assert isinstance(financial_price_1h_consumer.running, bool)
 
     def test_financial_message_json_structure(self):
-        """Financial Kafka message has all required OHLCV fields"""
         msg = json.loads(_mock_kafka_financial_message("GOOGL", "1h"))
         for field in ("instrument", "timeframe", "ts", "open", "high", "low", "close", "volume"):
             assert field in msg, f"Missing field: {field}"
@@ -193,16 +174,13 @@ class TestKafkaFinancialConsumer:
 # SECTION 2: REDIS CACHE SERVICE TESTS (3 tests)
 
 class TestRedisCacheService:
-    """Tests for the Redis cache layer (cache_service.py + report_cache.py)"""
 
     def test_cache_key_format_for_candles(self):
-        """Cache key for candles follows expected pattern"""
         from app.services.cache_service import _candles_cache_key
         key = _candles_cache_key("AAPL", "1h", 100)
         assert key == "safeguard:1h:candles:AAPL:limit_100"
 
     def test_cache_key_format_for_patterns(self):
-        """Cache key for detected patterns includes all dimensions"""
         from app.services.cache_service import _patterns_cache_key
         key = _patterns_cache_key("candlestick", "MSFT", 7, "1h")
         assert "candlestick" in key
@@ -210,7 +188,6 @@ class TestRedisCacheService:
         assert "7" in key
 
     def test_cache_returns_none_when_redis_disabled(self):
-        """get_candles_from_cache returns None gracefully when Redis is off"""
         with patch("app.services.cache_service.settings") as mock_settings:
             mock_settings.redis_enabled = False
             from app.services.cache_service import get_candles_from_cache
@@ -218,7 +195,6 @@ class TestRedisCacheService:
         assert result is None
 
     def test_cache_detected_patterns_write_read_roundtrip(self):
-        """Patterns cached in Redis can be retrieved with the same key"""
         mock_redis = MagicMock()
         mock_redis.get.return_value = json.dumps({"patterns": [{"name": "Hammer"}]})
 
@@ -234,7 +210,6 @@ class TestRedisCacheService:
         assert result["patterns"][0]["name"] == "Hammer"
 
     def test_clear_instrument_cache_removes_all_timeframes(self):
-        """Clearing cache for an instrument removes keys across 1h/1m/1y"""
         mock_redis = MagicMock()
         mock_redis.keys.return_value = [
             "safeguard:1h:candles:AAPL:limit_100",
@@ -248,7 +223,6 @@ class TestRedisCacheService:
         mock_redis.delete.assert_called_once()
 
     def test_report_cache_key_prefix(self):
-        """Analysis report cache key uses configured prefix + instrument"""
         from app.services.report_cache import _report_key
         key = _report_key("TSLA")
         assert "TSLA" in key
@@ -257,10 +231,8 @@ class TestRedisCacheService:
 # SECTION 3: DATABASE SERVICE TESTS (3 tests)
 
 class TestDatabaseService:
-    """Tests for PostgreSQL persistence layer"""
 
     def test_get_detected_patterns_filters_by_category(self):
-        """DB query for patterns accepts and uses category filter"""
         with patch(
             "app.services.database_service.get_detected_patterns"
         ) as mock_db:
@@ -278,7 +250,6 @@ class TestDatabaseService:
         assert all(r["pattern_category"] == "candlestick" for r in results)
 
     def test_insert_detected_patterns_called_from_kafka_pipeline(self):
-        """insert_detected_patterns_from_kafka_payload is invoked by pattern consumer"""
         raw = _mock_kafka_pattern_message("AMZN")
         payload = json.loads(raw)
 
@@ -295,7 +266,6 @@ class TestDatabaseService:
         mock_insert.assert_called_once()
 
     def test_stock_search_returns_matching_results(self):
-        """search_stocks returns ticker and companyName fields"""
         from app.models.schemas import SearchResultResponse
         mock_result = SearchResultResponse(ticker="AAPL", companyName="Apple Inc.", exchange="NASDAQ", isValid=True)
         with patch("app.api.frontend_routes.search_stocks", return_value=mock_result):
@@ -307,7 +277,6 @@ class TestDatabaseService:
         assert data["companyName"] == "Apple Inc."
 
     def test_pattern_confidence_precision_preserved(self):
-        """Confidence values with decimal precision pass through correctly"""
         exact_confidence = 82.375
         payload = {
             "stock_ticker": "NVDA",
@@ -324,29 +293,20 @@ class TestDatabaseService:
 # SECTION 4: FRONTEND ROUTE TESTS – NO AUTH (2-3 per route)
 
 class TestFrontendRoutesNoAuth:
-    """
-    Backend → Frontend endpoint tests.
-    Auth is disabled in frontend_routes.py so all calls succeed without tokens.
-    """
-
-    # --- /me ---
 
     def test_me_returns_stub_user(self):
-        """/me returns dev stub user when auth is disabled"""
         response = client.get("/api/me")
         assert response.status_code == 200
         data = response.json()
         assert "sub" in data and "email" in data and "name" in data
 
     def test_me_no_auth_header_still_200(self):
-        """/me does not require Authorization header while auth disabled"""
         response = client.get("/api/me", headers={})
         assert response.status_code == 200
 
     # --- /stocks/popular ---
 
     def test_popular_stocks_returns_list(self):
-        """/stocks/popular returns a list without auth"""
         from app.models.schemas import PopularStockItem
         mock_items = [
             PopularStockItem(ticker="AAPL", companyName="Apple Inc.", exchange="NASDAQ", lastPrice=175.0, dailyChange=0.02),
@@ -360,7 +320,6 @@ class TestFrontendRoutesNoAuth:
         assert len(data) == 2
 
     def test_popular_stocks_each_item_has_symbol(self):
-        """/stocks/popular items contain ticker field"""
         from app.models.schemas import PopularStockItem
         mock_items = [
             PopularStockItem(ticker="TSLA", companyName="Tesla Inc.", exchange="NASDAQ", lastPrice=250.0, dailyChange=0.03),
@@ -371,7 +330,6 @@ class TestFrontendRoutesNoAuth:
         assert response.json()[0]["ticker"] == "TSLA"
 
     def test_popular_stocks_empty_list_is_valid(self):
-        """/stocks/popular handles empty result gracefully"""
         with patch("app.api.frontend_routes.get_popular_stocks", return_value=[]):
             response = client.get("/api/stocks/popular")
         assert response.status_code == 200
@@ -380,7 +338,6 @@ class TestFrontendRoutesNoAuth:
     # --- /stocks/search ---
 
     def test_search_returns_results_for_valid_query(self):
-        """/stocks/search?q=AAPL returns matching stock info"""
         from app.models.schemas import SearchResultResponse
         mock_result = SearchResultResponse(ticker="AAPL", companyName="Apple Inc.", exchange="NASDAQ", isValid=True)
         with patch("app.api.frontend_routes.search_stocks", return_value=mock_result):
