@@ -166,3 +166,10 @@ class StockAnalysisResponse(BaseModel):
     mediumScore: float = 0.0
     longScore: float = 0.0
 
+
+class StockSummaryResponse(BaseModel):
+    ticker: str
+    category: ModeEnum
+    summary: str
+
+
