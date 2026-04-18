@@ -21,6 +21,16 @@ def _get_int_env(name: str, default: int) -> int:
         return default
 
 
+def _get_float_env(name: str, default: float) -> float:
+    value = getenv(name)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
 def _get_csv_env(name: str, default: list[str]) -> list[str]:
     value = getenv(name)
     if not value:
@@ -45,6 +55,10 @@ class Settings(BaseModel):
     timeframe: str = "1H"
     max_patterns_for_context: int = 5
     log_level: str = getenv("LOG_LEVEL", "DEBUG")
+    # Gemini / LangChain configuration
+    google_api_key: Optional[str] = getenv("GOOGLE_API_KEY","change api key")
+    gemini_model: str = getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_temperature: float = _get_float_env("GEMINI_TEMPERATURE", 0.2)
 
     # Scheduler configuration
     scheduler_enabled: bool = _get_bool_env("SCHEDULER_ENABLED", False)

@@ -10,10 +10,12 @@ from app.models.schemas import (
     PopularStockItem,
     SearchResultResponse,
     StockAnalysisResponse,
+    StockSummaryResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.auth_service import get_current_user
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, search_stocks
+from app.services.stock_summary_service import generate_stock_pattern_summary
 
 router = APIRouter()
 
@@ -101,6 +103,42 @@ def export_stock_pattern_signals_csv(
     filename = f"{normalized_ticker}_{normalized_category}_signals.csv"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     return StreamingResponse(iter([csv_content]), media_type="text/csv", headers=headers)
+
+
+@router.get("/stocks/{ticker}/summary", response_model=StockSummaryResponse)
+def generate_stock_ai_summary(
+    ticker: str,
+    category: str = Query(
+        "short",
+        description="short | medium | long  (or candlestick | chart | harmonic)",
+    ),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> StockSummaryResponse:
+    mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
+    if mapped_mode is None:
+        raise HTTPException(
+            status_code=422,
+            detail="category must be one of: short, medium, long, candlestick, chart, harmonic",
+        )
+
+    normalized_ticker = ticker.strip().upper()
+    try:
+        summary = generate_stock_pattern_summary(
+            symbol=normalized_ticker,
+            category=mapped_mode.value,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return StockSummaryResponse(
+        ticker=normalized_ticker,
+        category=mapped_mode,
+        summary=summary,
+    )
 
 
 @router.post("/auth/login")
