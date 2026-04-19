@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Stock
 from app.models.schemas import Candle, Pattern, TrendDirection
+from app.services.cache_service import clear_stock_directory_cache
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ def insert_or_update_stock(
                 existing_stock.stock_exchange = stock_exchange.strip() if stock_exchange else None
             existing_stock.updated_at = datetime.now(timezone.utc)
             session.commit()
+            clear_stock_directory_cache()
             logger.debug(f"Updated stock record for symbol={symbol_upper}")
             return existing_stock
         else:
@@ -94,12 +96,32 @@ def insert_or_update_stock(
             )
             session.add(new_stock)
             session.commit()
+            clear_stock_directory_cache()
             logger.debug(f"Created new stock record for symbol={symbol_upper}")
             return new_stock
     except Exception as exc:
         session.rollback()
         logger.error("Error inserting or updating stock (%s): %s", symbol, exc)
         raise
+    finally:
+        session.close()
+
+
+def get_stock_directory_rows() -> list[dict[str, str]]:
+    session = get_db_session()
+    try:
+        stmt = select(Stock.symbol, Stock.stock_name).order_by(Stock.symbol.asc())
+        rows = session.execute(stmt).all()
+        return [
+            {
+                "ticker": symbol,
+                "stockName": stock_name.strip() if isinstance(stock_name, str) and stock_name.strip() else symbol,
+            }
+            for symbol, stock_name in rows
+        ]
+    except Exception as exc:
+        logger.error("Error fetching stock directory rows: %s", exc)
+        return []
     finally:
         session.close()
 

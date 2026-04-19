@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from app.api import frontend_routes
-from app.models.schemas import ModeEnum
+from app.models.schemas import ModeEnum, StockDirectoryItem
 
 
 def test_generate_stock_ai_summary_maps_short_to_candlestick(monkeypatch):
@@ -99,4 +99,18 @@ def test_generate_stock_ai_summary_returns_503_for_llm_runtime_error(monkeypatch
         assert exc.detail == "Failed to generate an LLM response"
     else:  # pragma: no cover - defensive guard
         raise AssertionError("Expected HTTPException 503 for LLM failures")
+
+
+def test_stock_directory_returns_ticker_and_stock_name(monkeypatch):
+    expected = [
+        StockDirectoryItem(ticker="AAPL", stockName="Apple Inc."),
+        StockDirectoryItem(ticker="MSFT", stockName="Microsoft Corporation"),
+    ]
+
+    monkeypatch.setattr(frontend_routes, "get_stock_directory", lambda: expected)
+
+    response = frontend_routes.stock_directory(current_user={"sub": "test-user"})
+
+    assert response == expected
+
 

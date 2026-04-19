@@ -146,6 +146,11 @@ class PopularStockItem(BaseModel):
     dailyChange: float = 0.0
 
 
+class StockDirectoryItem(BaseModel):
+    ticker: str
+    stockName: str
+
+
 class PatternSummary(BaseModel):
     name: str
     confidence: float
