@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 from app.core.config import settings
 from app.models.schemas import Candle
@@ -49,6 +49,10 @@ def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int, 
         f"safeguard:{timeframe.lower()}:patterns:{pattern_type.lower()}:"
         f"{instrument.upper()}:lookback_{lookback_days}"
     )
+
+
+def _stock_directory_cache_key() -> str:
+    return "safeguard:stocks:directory"
 
 
 def cache_candles(
@@ -202,6 +206,48 @@ def get_detected_patterns_from_cache(
     except Exception as exc:
         logger.warning("Failed to get detected patterns from cache: %s", exc)
         return None
+
+
+def cache_stock_directory(items: list[dict[str, Any]], ttl_seconds: int = 300) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+
+    try:
+        client.setex(_stock_directory_cache_key(), ttl_seconds, json.dumps(items))
+        logger.debug("Cached %d stock directory entries", len(items))
+    except Exception as exc:
+        logger.warning("Failed to cache stock directory: %s", exc)
+
+
+def get_stock_directory_from_cache() -> Optional[list[dict[str, Any]]]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+
+    try:
+        data = client.get(_stock_directory_cache_key())
+        if data is None:
+            logger.debug("Cache miss for stock directory")
+            return None
+
+        logger.debug("Cache hit for stock directory")
+        return json.loads(data)
+    except Exception as exc:
+        logger.warning("Failed to get stock directory from cache: %s", exc)
+        return None
+
+
+def clear_stock_directory_cache() -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+
+    try:
+        client.delete(_stock_directory_cache_key())
+        logger.debug("Cleared stock directory cache")
+    except Exception as exc:
+        logger.warning("Failed to clear stock directory cache: %s", exc)
 
 
 def clear_instrument_cache(instrument: str) -> None:

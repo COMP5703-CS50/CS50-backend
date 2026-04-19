@@ -18,16 +18,19 @@ from app.models.schemas import (
     PopularStockItem,
     SearchResultResponse,
     StockAnalysisResponse,
+    StockDirectoryItem,
 )
 from app.services.cache_service import (
     get_candles_from_cache,
     cache_candles,
     get_detected_patterns_from_cache,
     cache_detected_patterns,
+    cache_stock_directory,
+    get_stock_directory_from_cache,
 )
 from app.services.context_engine import classify_context
 from app.services.context_score_service import compute_technical_context_score, direction_of_pattern
-from app.services.database_service import get_db_session, get_detected_patterns, search_stock
+from app.services.database_service import get_db_session, get_detected_patterns, get_stock_directory_rows, search_stock
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -195,6 +198,17 @@ def get_popular_stocks() -> list[PopularStockItem]:
             logger.warning("Redis popular_stocks cache write failed: %s", exc)
 
     return result
+
+
+def get_stock_directory() -> list[StockDirectoryItem]:
+    cached_items = get_stock_directory_from_cache()
+    if cached_items is not None:
+        return [StockDirectoryItem(**item) for item in cached_items]
+
+    rows = get_stock_directory_rows()
+    directory = [StockDirectoryItem(**row) for row in rows]
+    cache_stock_directory([item.model_dump() for item in directory], ttl_seconds=300)
+    return directory
 
 
 def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAnalysisResponse]:

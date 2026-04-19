@@ -10,11 +10,12 @@ from app.models.schemas import (
     PopularStockItem,
     SearchResultResponse,
     StockAnalysisResponse,
+    StockDirectoryItem,
     StockSummaryResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.auth_service import get_current_user
-from app.services.stock_service import get_popular_stocks, get_stock_analysis, search_stocks
+from app.services.stock_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
 from app.services.stock_summary_service import generate_stock_pattern_summary
 
 router = APIRouter()
@@ -53,6 +54,13 @@ def search_stock_frontend(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> SearchResultResponse:
     return search_stocks(q)
+
+
+@router.get("/stocks/list", response_model=list[StockDirectoryItem])
+def stock_directory(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> list[StockDirectoryItem]:
+    return get_stock_directory()
 
 
 @router.get("/stocks/{ticker}/analysis", response_model=StockAnalysisResponse)
