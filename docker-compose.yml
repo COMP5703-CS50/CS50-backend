@@ -108,6 +108,7 @@ services:
         kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic candlestick --partitions 1 --replication-factor 1
         kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic chart --partitions 1 --replication-factor 1
         kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic harmonic --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic run-unknown-stock-analysis --partitions 1 --replication-factor 1
 
         echo "Kafka topics are ready."
 
