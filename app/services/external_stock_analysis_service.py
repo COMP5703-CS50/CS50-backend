@@ -9,7 +9,7 @@ from app.services.kafka_producer_service import kafka_producer
 logger = logging.getLogger(__name__)
 
 
-class UnknownStockAnalysisService:
+class ExternalStockAnalysisService:
 
     @staticmethod
     def validate_ticker(ticker: str) -> str:
@@ -34,10 +34,10 @@ class UnknownStockAnalysisService:
         if not settings.kafka_enabled:
             raise RuntimeError("Kafka is not enabled")
 
-        payload = UnknownStockAnalysisService._create_analysis_payload(ticker)
+        payload = ExternalStockAnalysisService._create_analysis_payload(ticker)
 
         success = kafka_producer.produce_message(
-            topic=settings.kafka_topic_run_unknown_stock_analysis,
+            topic=settings.kafka_topic_run_external_stock_analysis,
             value=payload,
             key=ticker,
         )
@@ -51,9 +51,9 @@ class UnknownStockAnalysisService:
 
     @staticmethod
     def trigger_analysis(ticker: str) -> dict:
-        normalized_ticker = UnknownStockAnalysisService.validate_ticker(ticker)
+        normalized_ticker = ExternalStockAnalysisService.validate_ticker(ticker)
 
-        stock_info = UnknownStockAnalysisService.check_stock_exists(normalized_ticker)
+        stock_info = ExternalStockAnalysisService.check_stock_exists(normalized_ticker)
 
         if stock_info is not None:
             logger.info("Stock %s already exists in database, skipping analysis", normalized_ticker)
@@ -62,7 +62,7 @@ class UnknownStockAnalysisService:
                 "message": f"Stock {normalized_ticker} already exists",
             }
 
-        UnknownStockAnalysisService.publish_to_kafka(normalized_ticker)
+        ExternalStockAnalysisService.publish_to_kafka(normalized_ticker)
 
         logger.info("Stock %s published for analysis", normalized_ticker)
         return {
@@ -70,5 +70,6 @@ class UnknownStockAnalysisService:
             "message": f"Stock {normalized_ticker} analysis started",
         }
 
-unknown_stock_analysis_service = UnknownStockAnalysisService()
+external_stock_analysis_service = ExternalStockAnalysisService()
+
 

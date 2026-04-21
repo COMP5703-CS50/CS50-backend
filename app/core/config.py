@@ -92,7 +92,7 @@ class Settings(BaseModel):
     kafka_topic_candlestick: str = getenv("KAFKA_TOPIC_CANDLESTICK", "candlestick")
     kafka_topic_chart: str = getenv("KAFKA_TOPIC_CHART", "chart")
     kafka_topic_harmonic: str = getenv("KAFKA_TOPIC_HARMONIC", "harmonic")
-    kafka_topic_run_unknown_stock_analysis: str = getenv("KAFKA_TOPIC_RUN_UNKNOWN_STOCK_ANALYSIS", "run-unknown-stock-analysis")
+    kafka_topic_run_external_stock_analysis: str = getenv("KAFKA_TOPIC_RUN_EXTERNAL_STOCK_ANALYSIS", "run-external-stock-analysis")
     kafka_group_id_1h: str = getenv("KAFKA_GROUP_ID_1H", "safeguard-consumer-1h")
     kafka_group_id_1m: str = getenv("KAFKA_GROUP_ID_1M", "safeguard-consumer-1m")
     kafka_group_id_1y: str = getenv("KAFKA_GROUP_ID_1Y", "safeguard-consumer-1y")

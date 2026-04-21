@@ -17,7 +17,7 @@ from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.auth_service import get_current_user
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
 from app.services.stock_summary_service import generate_stock_pattern_summary
-from app.services.unknown_stock_analysis_service import unknown_stock_analysis_service
+from app.services.external_stock_analysis_service import external_stock_analysis_service
 
 router = APIRouter()
 
@@ -160,14 +160,14 @@ def register(body: dict[str, Any] = {}) -> dict[str, Any]:
     return {"detail": "Use Cognito Amplify SDK to register"}
 
 
-@router.post("/stocks/run-analysis-unknown-stock")
-def run_analysis_unknown_stock(
+@router.post("/stocks/run-analysis-external-stock")
+def run_analysis_external_stock(
     body: dict[str, Any],
 ) -> dict[str, Any]:
     ticker = body.get("ticker", "")
 
     try:
-        result = unknown_stock_analysis_service.trigger_analysis(ticker)
+        result = external_stock_analysis_service.trigger_analysis(ticker)
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
