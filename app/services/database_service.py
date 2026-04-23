@@ -4,6 +4,7 @@ from typing import Any, Optional, TypeAlias
 from uuid import uuid4
 
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
@@ -23,6 +24,15 @@ engine = create_engine(
 SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
 
 FinancialDataModel: TypeAlias = FinancialData1H | FinancialData1M | FinancialData1Y
+
+DETECTED_PATTERN_DEDUPE_COLUMNS = (
+    "instrument",
+    "category",
+    "timeframe",
+    "pattern",
+    "window_start",
+    "window_end",
+)
 
 
 def _normalize_timeframe(timeframe: str) -> str:
@@ -296,6 +306,30 @@ def _derive_pattern_type(pattern_name: str) -> str:
     return pattern_name.split(" ", 1)[0].lower()
 
 
+def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+
+    table = DetectedPattern.__table__
+    insert_stmt = pg_insert(table).values(rows)
+    upsert_stmt = insert_stmt.on_conflict_do_update(
+        index_elements=list(DETECTED_PATTERN_DEDUPE_COLUMNS),
+        set_={
+            "analysis_id": insert_stmt.excluded.analysis_id,
+            "detected_at": insert_stmt.excluded.detected_at,
+            "pattern_type": insert_stmt.excluded.pattern_type,
+            "confidence": insert_stmt.excluded.confidence,
+            "confirmed": insert_stmt.excluded.confirmed,
+            "structure_detected": insert_stmt.excluded.structure_detected,
+            "signal": insert_stmt.excluded.signal,
+            "pre_trend": insert_stmt.excluded.pre_trend,
+            "post_trend": insert_stmt.excluded.post_trend,
+        },
+    )
+    session.execute(upsert_stmt)
+    return len(rows)
+
+
 def insert_detected_patterns(
     analysis_id: str,
     instrument: str,
@@ -309,7 +343,7 @@ def insert_detected_patterns(
 
     session = get_db_session()
     try:
-        rows: list[DetectedPattern] = []
+        rows: list[dict[str, Any]] = []
         for pattern in patterns:
             category = str(pattern.type.value)
             window_start = int(pattern.metadata.get("window_start", 0))
@@ -338,28 +372,28 @@ def insert_detected_patterns(
             }
 
             rows.append(
-                DetectedPattern(
-                    analysis_id=analysis_id,
-                    instrument=instrument,
-                    timeframe=timeframe,
-                    detected_at=pattern.end_time,
-                    pattern=pattern.name,
-                    category=category,
-                    pattern_type=pattern_type,
-                    window_start=window_start,
-                    window_end=window_end,
-                    confidence=confidence,
-                    confirmed=confirmed,
-                    structure_detected=structure_detected,
-                    signal=signal_payload,
-                    pre_trend=pre_trend_payload,
-                    post_trend=post_trend_payload,
-                )
+                {
+                    "analysis_id": analysis_id,
+                    "instrument": instrument,
+                    "timeframe": timeframe,
+                    "detected_at": pattern.end_time,
+                    "pattern": pattern.name,
+                    "category": category,
+                    "pattern_type": pattern_type,
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "confidence": confidence,
+                    "confirmed": confirmed,
+                    "structure_detected": structure_detected,
+                    "signal": signal_payload,
+                    "pre_trend": pre_trend_payload,
+                    "post_trend": post_trend_payload,
+                }
             )
 
-        session.add_all(rows)
+        _upsert_detected_patterns_rows(session, rows)
         session.commit()
-        logger.debug("Inserted %d detected patterns for %s", len(rows), instrument)
+        logger.debug("Upserted %d detected patterns for %s", len(rows), instrument)
         return len(rows)
     except Exception as exc:
         session.rollback()
@@ -435,27 +469,30 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
             result.get("detected_at") or result.get("timestamp") or payload.get("detected_at") or payload.get("timestamp")
         )
 
-        row = DetectedPattern(
-            analysis_id=row_analysis_id,
-            instrument=instrument,
-            timeframe=entry_timeframe,
-            detected_at=detected_at,
-            pattern=pattern_name,
-            category=entry_category,
-            pattern_type=str(result.get("pattern_type") or category),
-            window_start=window_start,
-            window_end=window_end,
-            confidence=confidence,
-            confirmed=confirmed,
-            structure_detected=structure_detected,
-            signal=signal_payload,
-            pre_trend=pre_trend_payload,
-            post_trend=post_trend_payload,
+        _upsert_detected_patterns_rows(
+            session,
+            [
+                {
+                    "analysis_id": row_analysis_id,
+                    "instrument": instrument,
+                    "timeframe": entry_timeframe,
+                    "detected_at": detected_at,
+                    "pattern": pattern_name,
+                    "category": entry_category,
+                    "pattern_type": str(result.get("pattern_type") or category),
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "confidence": confidence,
+                    "confirmed": confirmed,
+                    "structure_detected": structure_detected,
+                    "signal": signal_payload,
+                    "pre_trend": pre_trend_payload,
+                    "post_trend": post_trend_payload,
+                }
+            ],
         )
-
-        session.add(row)
         session.commit()
-        logger.debug("Inserted 1 kafka detected pattern for %s (%s)", instrument, category)
+        logger.debug("Upserted 1 kafka detected pattern for %s (%s)", instrument, category)
         return 1
     except Exception:
         session.rollback()
