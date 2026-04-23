@@ -65,6 +65,16 @@ CREATE INDEX IF NOT EXISTS idx_financial_1y_stock_id_ts ON public.financial_1y (
 
 SELECT create_hypertable('public.financial_1y', 'ts', if_not_exists => TRUE, migrate_data => TRUE);
 
+-- Keep only one day of historical data in all financial hypertables.
+SELECT remove_retention_policy('public.financial_1h', if_exists => TRUE);
+SELECT add_retention_policy('public.financial_1h', drop_after => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');
+
+SELECT remove_retention_policy('public.financial_1m', if_exists => TRUE);
+SELECT add_retention_policy('public.financial_1m', drop_after => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');
+
+SELECT remove_retention_policy('public.financial_1y', if_exists => TRUE);
+SELECT add_retention_policy('public.financial_1y', drop_after => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');
+
 CREATE TABLE IF NOT EXISTS public.detected_patterns (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     analysis_id TEXT NOT NULL,
@@ -91,4 +101,19 @@ CREATE INDEX IF NOT EXISTS idx_detected_patterns_analysis_id
     ON public.detected_patterns (analysis_id);
 CREATE INDEX IF NOT EXISTS idx_detected_patterns_category
     ON public.detected_patterns (category);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'uq_detected_patterns_dedupe_key'
+          AND conrelid = 'public.detected_patterns'::regclass
+    ) THEN
+        ALTER TABLE public.detected_patterns
+            ADD CONSTRAINT uq_detected_patterns_dedupe_key
+            UNIQUE (instrument, category, timeframe, pattern, window_start, window_end);
+    END IF;
+END;
+$$;
 

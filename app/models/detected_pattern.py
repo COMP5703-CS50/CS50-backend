@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, Column, DateTime, Float, Index, Integer, JSON, String
+from sqlalchemy import Boolean, Column, DateTime, Float, Index, Integer, JSON, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.models.base import Base
@@ -31,6 +31,15 @@ class DetectedPattern(Base):
     post_trend = Column(JSON, nullable=False, default=dict)
 
     __table_args__ = (
+        UniqueConstraint(
+            "instrument",
+            "category",
+            "timeframe",
+            "pattern",
+            "window_start",
+            "window_end",
+            name="uq_detected_patterns_dedupe_key",
+        ),
         Index("idx_detected_patterns_instrument_detected_at", "instrument", "detected_at"),
         Index("idx_detected_patterns_analysis_id", "analysis_id"),
         Index("idx_detected_patterns_category", "category"),
