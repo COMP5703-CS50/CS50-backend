@@ -323,7 +323,13 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
         exchange=_get_exchange(ticker_upper),
         pattern_type=pattern_type,
         patterns=[
-            PatternSummary(name=_format_pattern_name(p.pattern), confidence=float(p.confidence))
+            PatternSummary(
+                name=_format_pattern_name(p.pattern),
+                confidence=float(p.confidence),
+                signal=dict(p.signal or {}),
+                pre_trend=dict(p.pre_trend or {}),
+                post_trend=dict(p.post_trend or {}),
+            )
             for p in db_patterns[:5]
         ],
         patternName=[_format_pattern_name(p.pattern) for p in db_patterns[:5]],

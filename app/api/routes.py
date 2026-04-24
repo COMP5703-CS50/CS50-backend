@@ -359,14 +359,18 @@ def get_detected_patterns_by_type(pattern_type: str, instrument: str) -> Detecte
                 "confidence": (p.signal or {}).get("confidence", p.confidence),
                 "confidence_breakdown": (p.signal or {}).get("confidence_breakdown", {}),
                 "confidence_metadata": (p.signal or {}).get("confidence_metadata", {}),
+                "pivots": (p.signal or {}).get("pivots"),
+                "direction": (p.signal or {}).get("direction"),
             },
             pre_trend={
                 "label": (p.pre_trend or {}).get("label", "sideways"),
                 "strength": (p.pre_trend or {}).get("strength"),
+                "realized_move_pct": (p.pre_trend or {}).get("realized_move_pct"),
             },
             post_trend={
                 "label": (p.post_trend or {}).get("label", "sideways"),
                 "strength": (p.post_trend or {}).get("strength"),
+                "realized_move_pct": (p.post_trend or {}).get("realized_move_pct"),
             },
         )
         for p in patterns_db
