@@ -322,6 +322,7 @@ def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]])
             "confirmed": insert_stmt.excluded.confirmed,
             "structure_detected": insert_stmt.excluded.structure_detected,
             "signal": insert_stmt.excluded.signal,
+            "context_score": insert_stmt.excluded.context_score,
             "pre_trend": insert_stmt.excluded.pre_trend,
             "post_trend": insert_stmt.excluded.post_trend,
         },
@@ -360,6 +361,9 @@ def insert_detected_patterns(
                 "confidence_breakdown": pattern.metadata.get("confidence_breakdown", {}),
                 "confidence_metadata": pattern.metadata.get("confidence_metadata", {}),
             }
+            context_score_payload = pattern.metadata.get("context_score")
+            if not isinstance(context_score_payload, dict):
+                context_score_payload = None
 
             pre_trend_payload = {
                 "label": pattern.metadata.get("pretrend_label") or pre_trend.value,
@@ -386,6 +390,7 @@ def insert_detected_patterns(
                     "confirmed": confirmed,
                     "structure_detected": structure_detected,
                     "signal": signal_payload,
+                    "context_score": context_score_payload,
                     "pre_trend": pre_trend_payload,
                     "post_trend": post_trend_payload,
                 }
@@ -436,10 +441,11 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
 
     result = payload.get("result")
     if not isinstance(result, dict):
-        logger.debug("Pattern payload for %s has no dict result payload", instrument)
+        logger.debug("Pattern payload for %s has no valid result payload", instrument)
         return 0
 
     default_analysis_id = str(payload.get("analysis_id") or f"kafka-{category}-{uuid4().hex}")
+    root_context_score = payload.get("context_score") if isinstance(payload.get("context_score"), dict) else None
 
     session = get_db_session()
     try:
@@ -451,6 +457,7 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
         entry_category = str(result.get("category") or category).strip().lower() or category
         entry_timeframe = _default_pattern_timeframe_for_category(entry_category)
         signal_payload = result.get("signal") if isinstance(result.get("signal"), dict) else {}
+        context_score_payload = root_context_score
         pre_trend_payload = result.get("pre_trend") if isinstance(result.get("pre_trend"), dict) else {}
         post_trend_payload = result.get("post_trend") if isinstance(result.get("post_trend"), dict) else {}
 
@@ -466,33 +473,34 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
 
         row_analysis_id = str(result.get("analysis_id") or default_analysis_id)
         detected_at = _parse_detected_at(
-            result.get("detected_at") or result.get("timestamp") or payload.get("detected_at") or payload.get("timestamp")
+            result.get("detected_at")
+            or result.get("timestamp")
+            or payload.get("detected_at")
+            or payload.get("timestamp")
         )
 
-        _upsert_detected_patterns_rows(
-            session,
-            [
-                {
-                    "analysis_id": row_analysis_id,
-                    "instrument": instrument,
-                    "timeframe": entry_timeframe,
-                    "detected_at": detected_at,
-                    "pattern": pattern_name,
-                    "category": entry_category,
-                    "pattern_type": str(result.get("pattern_type") or category),
-                    "window_start": window_start,
-                    "window_end": window_end,
-                    "confidence": confidence,
-                    "confirmed": confirmed,
-                    "structure_detected": structure_detected,
-                    "signal": signal_payload,
-                    "pre_trend": pre_trend_payload,
-                    "post_trend": post_trend_payload,
-                }
-            ],
-        )
+        row = {
+            "analysis_id": row_analysis_id,
+            "instrument": instrument,
+            "timeframe": entry_timeframe,
+            "detected_at": detected_at,
+            "pattern": pattern_name,
+            "category": entry_category,
+            "pattern_type": str(result.get("pattern_type") or category),
+            "window_start": window_start,
+            "window_end": window_end,
+            "confidence": confidence,
+            "confirmed": confirmed,
+            "structure_detected": structure_detected,
+            "signal": signal_payload,
+            "context_score": context_score_payload,
+            "pre_trend": pre_trend_payload,
+            "post_trend": post_trend_payload,
+        }
+
+        _upsert_detected_patterns_rows(session, [row])
         session.commit()
-        logger.debug("Upserted 1 kafka detected pattern for %s (%s)", instrument, category)
+        logger.debug("Upserted 1 kafka detected patterns for %s (%s)", instrument, category)
         return 1
     except Exception:
         session.rollback()

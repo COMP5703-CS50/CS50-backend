@@ -27,6 +27,7 @@ class DetectedPattern(Base):
     structure_detected = Column(Boolean, nullable=False, default=True)
 
     signal = Column(JSON, nullable=False, default=dict)
+    context_score = Column(JSON, nullable=True)
     pre_trend = Column(JSON, nullable=False, default=dict)
     post_trend = Column(JSON, nullable=False, default=dict)
 

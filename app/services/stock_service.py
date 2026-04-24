@@ -93,6 +93,21 @@ def _compute_technical_context_score(patterns: list) -> float:
     return compute_technical_context_score(patterns)
 
 
+def _extract_context_score_fields(context_score: object) -> tuple[Optional[float], Optional[str]]:
+    if not isinstance(context_score, dict):
+        return None, None
+
+    score_raw = context_score.get("score")
+    try:
+        score = float(score_raw) if score_raw is not None else None
+    except (TypeError, ValueError):
+        score = None
+
+    bias_raw = context_score.get("bias")
+    bias = str(bias_raw).strip() if bias_raw is not None else ""
+    return score, (bias or None)
+
+
 def _format_pattern_name(raw: str) -> str:
     """
     Convert CS50 engine class names to human-readable display names.
@@ -244,6 +259,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
                 self.window_start = d.get("window_start")
                 self.window_end = d.get("window_end")
                 self.signal = d.get("signal") or {}
+                self.context_score = d.get("context_score")
                 self.pre_trend = d.get("pre_trend") or {}
                 self.post_trend = d.get("post_trend") or {}
         db_patterns = [_P(item) for item in result_items]
@@ -265,6 +281,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
                             "confidence": p.confidence,
                             "confirmed": getattr(p, "confirmed", False),
                             "signal": p.signal or {},
+                            "context_score": getattr(p, "context_score", None),
                             "pre_trend": p.pre_trend or {},
                             "post_trend": p.post_trend or {},
                             "window_count": None,
@@ -326,6 +343,8 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
             PatternSummary(
                 name=_format_pattern_name(p.pattern),
                 confidence=float(p.confidence),
+                contextScore=_extract_context_score_fields(getattr(p, "context_score", None))[0],
+                contextBias=_extract_context_score_fields(getattr(p, "context_score", None))[1],
                 signal=dict(p.signal or {}),
                 pre_trend=dict(p.pre_trend or {}),
                 post_trend=dict(p.post_trend or {}),

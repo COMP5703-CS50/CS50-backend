@@ -90,10 +90,26 @@ CREATE TABLE IF NOT EXISTS public.detected_patterns (
     confirmed BOOLEAN NOT NULL DEFAULT TRUE,
     structure_detected BOOLEAN NOT NULL DEFAULT TRUE,
     signal JSON NOT NULL DEFAULT '{}'::json,
+    context_score JSON NULL,
     pre_trend JSON NOT NULL DEFAULT '{}'::json,
     post_trend JSON NOT NULL DEFAULT '{}'::json,
     PRIMARY KEY (id)
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'detected_patterns'
+          AND column_name = 'context_score'
+    ) THEN
+        ALTER TABLE public.detected_patterns
+            ADD COLUMN context_score JSON NULL;
+    END IF;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_detected_patterns_instrument_detected_at
     ON public.detected_patterns (instrument, detected_at);
