@@ -154,6 +154,8 @@ class StockDirectoryItem(BaseModel):
 class PatternSummary(BaseModel):
     name: str
     confidence: float
+    contextScore: Optional[float] = None
+    contextBias: Optional[str] = None
     signal: Optional[Dict[str, Any]] = None
     pre_trend: Optional[Dict[str, Any]] = None
     post_trend: Optional[Dict[str, Any]] = None
