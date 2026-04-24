@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from app.models.schemas import (
+    Candle,
     ModeEnum,
     PopularStockItem,
     SearchResultResponse,
@@ -14,7 +15,8 @@ from app.models.schemas import (
     StockSummaryResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
-from app.services.auth_service import get_current_user
+from app.services.cache_service import cache_candles, get_candles_from_cache
+from app.services.database_service import get_candles_from_db
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
 from app.services.stock_summary_service import generate_stock_pattern_summary
 from app.services.external_stock_analysis_service import external_stock_analysis_service
@@ -32,43 +34,84 @@ _MODE_PARAM_MAP: dict[str, ModeEnum] = {
     "harmonic": ModeEnum.HARMONIC,
 }
 
+# Maps frontend timeframe aliases to storage/database timeframes.
+_TIMEFRAME_PARAM_MAP: dict[str, str] = {
+    "short": "1m",
+    "medium": "1h",
+    "long": "1y",
+}
+
+_TIMEFRAME_LIMIT_MAP: dict[str, int] = {
+    "short": 60,
+    "medium": 120,
+    "long": 365,
+}
+
+
+def _resolve_timeframe(timeframe: str) -> tuple[str, int]:
+    normalized = timeframe.strip().lower()
+    mapped = _TIMEFRAME_PARAM_MAP.get(normalized)
+    if mapped is None:
+        raise HTTPException(status_code=422, detail="timeframe must be one of: short, medium, long")
+    return mapped, _TIMEFRAME_LIMIT_MAP[normalized]
+
 
 @router.get("/me")
-def me(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def me() -> dict[str, Any]:
     return {
-        "sub": current_user.get("sub"),
-        "email": current_user.get("email"),
-        "name": current_user.get("name") or current_user.get("email", "").split("@")[0],
+        "sub": "anonymous",
+        "email": None,
+        "name": "Guest",
     }
 
 
 @router.get("/stocks/popular", response_model=list[PopularStockItem])
-def popular_stocks(
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> list[PopularStockItem]:
+def popular_stocks() -> list[PopularStockItem]:
     return get_popular_stocks()
 
 
 @router.get("/stocks/search", response_model=SearchResultResponse)
 def search_stock_frontend(
     q: str = Query(..., min_length=1),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> SearchResultResponse:
     return search_stocks(q)
 
 
 @router.get("/stocks/list", response_model=list[StockDirectoryItem])
-def stock_directory(
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> list[StockDirectoryItem]:
+def stock_directory() -> list[StockDirectoryItem]:
     return get_stock_directory()
+
+
+@router.get("/candles/{instrument}", response_model=list[Candle])
+def get_candles(
+    instrument: str,
+    timeframe: str = Query(
+        "short",
+        description="short | medium | long",
+    ),
+) -> list[Candle]:
+    instrument_upper = instrument.upper()
+    timeframe_normalized, limit = _resolve_timeframe(timeframe)
+
+    cached_candles = get_candles_from_cache(instrument_upper, timeframe_normalized, limit)
+    if cached_candles:
+        return cached_candles
+
+    db_candles = get_candles_from_db(instrument_upper, timeframe=timeframe_normalized, limit=limit)
+    if not db_candles:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No candle data found for instrument '{instrument}'",
+        )
+
+    cache_candles(instrument_upper, timeframe_normalized, db_candles)
+    return db_candles
 
 
 @router.get("/stocks/{ticker}/analysis", response_model=StockAnalysisResponse)
 def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> StockAnalysisResponse:
     """
     Frontend calls this with ?mode=short|medium|long
@@ -93,7 +136,6 @@ def export_stock_pattern_signals_csv(
         "short",
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> StreamingResponse:
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:
@@ -121,7 +163,6 @@ def generate_stock_ai_summary(
         "short",
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> StockSummaryResponse:
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:
@@ -173,5 +214,4 @@ def run_analysis_external_stock(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-
 
