@@ -1,0 +1,656 @@
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional, TypeAlias
+from uuid import uuid4
+
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import settings
+from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Stock
+from app.models.schemas import Candle, Pattern, TrendDirection
+from app.services.cache_service import clear_stock_directory_cache
+
+logger = logging.getLogger(__name__)
+
+# Database engine and session factory
+engine = create_engine(
+    settings.database_url,
+    echo=False,
+    pool_pre_ping=True,
+    pool_recycle=3600,
+)
+SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
+
+FinancialDataModel: TypeAlias = FinancialData1H | FinancialData1M | FinancialData1Y
+
+DETECTED_PATTERN_DEDUPE_COLUMNS = (
+    "instrument",
+    "category",
+    "timeframe",
+    "pattern",
+    "window_start",
+    "window_end",
+)
+
+
+def _normalize_timeframe(timeframe: str) -> str:
+    return timeframe.strip().lower()
+
+
+def _get_financial_model_for_timeframe(timeframe: str):
+    normalized = _normalize_timeframe(timeframe)
+    if normalized == "1h":
+        return FinancialData1H
+    if normalized == "1m":
+        return FinancialData1M
+    if normalized == "1y":
+        return FinancialData1Y
+    raise ValueError("Unsupported timeframe. Expected one of: 1h, 1m, 1y")
+
+
+def init_db() -> None:
+    try:
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database tables initialized successfully")
+    except Exception as exc:
+        logger.error("Failed to initialize database: %s", exc)
+        raise
+
+
+def get_db_session() -> Session:
+    return SessionLocal()
+
+
+def _normalize_symbol(symbol: str) -> str:
+    """Normalize stock symbol to uppercase."""
+    return str(symbol).strip().upper()
+
+
+def insert_or_update_stock(
+    symbol: str,
+    stock_name: Optional[str] = None,
+    stock_exchange: Optional[str] = None,
+) -> Stock:
+    """
+    Insert or update a stock record. If stock with given symbol already exists, update it.
+    Otherwise, create a new record.
+
+    Returns the stock record (either newly created or updated).
+    """
+    session = get_db_session()
+    try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Try to find existing stock by symbol
+        existing_stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+
+        if existing_stock:
+            # Update existing stock record
+            if stock_name is not None:
+                existing_stock.stock_name = stock_name.strip() if stock_name else None
+            if stock_exchange is not None:
+                existing_stock.stock_exchange = stock_exchange.strip() if stock_exchange else None
+            existing_stock.updated_at = datetime.now(timezone.utc)
+            session.commit()
+            clear_stock_directory_cache()
+            logger.debug(f"Updated stock record for symbol={symbol_upper}")
+            return existing_stock
+        else:
+            # Create new stock record
+            new_stock = Stock(
+                symbol=symbol_upper,
+                stock_name=stock_name.strip() if stock_name else None,
+                stock_exchange=stock_exchange.strip() if stock_exchange else None,
+            )
+            session.add(new_stock)
+            session.commit()
+            clear_stock_directory_cache()
+            logger.debug(f"Created new stock record for symbol={symbol_upper}")
+            return new_stock
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error inserting or updating stock (%s): %s", symbol, exc)
+        raise
+    finally:
+        session.close()
+
+
+def get_stock_directory_rows() -> list[dict[str, str]]:
+    session = get_db_session()
+    try:
+        stmt = select(Stock.symbol, Stock.stock_name).order_by(Stock.symbol.asc())
+        rows = session.execute(stmt).all()
+        return [
+            {
+                "ticker": symbol,
+                "stockName": stock_name.strip() if isinstance(stock_name, str) and stock_name.strip() else symbol,
+            }
+            for symbol, stock_name in rows
+        ]
+    except Exception as exc:
+        logger.error("Error fetching stock directory rows: %s", exc)
+        return []
+    finally:
+        session.close()
+
+
+def insert_financial_price(
+    timeframe: str,
+    symbol: str,
+    datetime_val: datetime,
+    open_price: float,
+    high_price: float,
+    low_price: float,
+    close_price: float,
+    volume: int,
+    stock_name: Optional[str] = None,
+    stock_exchange: Optional[str] = None,
+) -> Optional[FinancialDataModel]:
+    """
+    Insert or update financial price data. Automatically creates or updates the associated stock record.
+    """
+    model = _get_financial_model_for_timeframe(timeframe)
+    session = get_db_session()
+    price: Optional[FinancialDataModel] = None
+    try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Insert or update stock first
+        stock = insert_or_update_stock(
+            symbol=symbol_upper,
+            stock_name=stock_name,
+            stock_exchange=stock_exchange,
+        )
+
+        # Check if record already exists
+        existing = session.query(model).filter(
+            model.stock_id == stock.id,
+            model.ts == datetime_val,
+        ).first()
+
+        if existing:
+            # Update existing record
+            existing.open = open_price
+            existing.high = high_price
+            existing.low = low_price
+            existing.close = close_price
+            existing.volume = volume
+            logger.debug(f"Updated financial price for {symbol_upper} at {datetime_val}")
+        else:
+            # Create new record
+            price = model(
+                stock_id=stock.id,
+                ts=datetime_val,
+                open=open_price,
+                high=high_price,
+                low=low_price,
+                close=close_price,
+                volume=volume,
+            )
+            session.add(price)
+            logger.debug(
+                "Inserted new financial price for %s at %s (%s)",
+                symbol_upper,
+                datetime_val,
+                _normalize_timeframe(timeframe),
+            )
+
+        session.commit()
+        if existing is not None:
+            return existing
+        if price is None:
+            raise RuntimeError("Financial price insert did not produce a record")
+        return price
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error inserting financial price (%s): %s", timeframe, exc)
+        raise
+    finally:
+        session.close()
+
+
+def get_financial_prices(
+    symbol: str,
+    timeframe: str = "1h",
+    limit: int = 100,
+    offset: int = 0,
+) -> list[FinancialDataModel]:
+    model = _get_financial_model_for_timeframe(timeframe)
+    session = get_db_session()
+    try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Find stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        if stock is None:
+            logger.debug("Stock not found for symbol=%s", symbol_upper)
+            return []
+
+        stmt = (
+            select(model)
+            .where(model.stock_id == stock.id)
+            .order_by(model.ts.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        results = session.execute(stmt).scalars().all()
+        # Reverse to get chronological order
+        return list(reversed(results))
+    except Exception as exc:
+        logger.error("Error fetching financial prices for %s (%s): %s", symbol, timeframe, exc)
+        return []
+    finally:
+        session.close()
+
+
+def get_candles_from_db(symbol: str, timeframe: str = "1h", limit: int = 100) -> list[Candle]:
+    financial_prices = get_financial_prices(symbol=symbol, timeframe=timeframe, limit=limit)
+    return [
+        Candle(
+            timestamp=fp.ts,
+            open=fp.open,
+            high=fp.high,
+            low=fp.low,
+            close=fp.close,
+            volume=float(fp.volume),
+        )
+        for fp in financial_prices
+    ]
+
+
+def delete_old_prices(symbol: str, timeframe: str = "1h", keep_days: int = 365) -> int:
+    model = _get_financial_model_for_timeframe(timeframe)
+    session = get_db_session()
+    try:
+        symbol_upper = _normalize_symbol(symbol)
+
+        # Find stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        if stock is None:
+            logger.debug("Stock not found for symbol=%s", symbol_upper)
+            return 0
+
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=keep_days)
+        stmt = select(model).where(
+            model.stock_id == stock.id,
+            model.ts < cutoff_date,
+        )
+        records = session.execute(stmt).scalars().all()
+        for record in records:
+            session.delete(record)
+        session.commit()
+        logger.info(
+            "Deleted %d records for %s (%s) older than %d days",
+            len(records),
+            symbol,
+            _normalize_timeframe(timeframe),
+            keep_days,
+        )
+        return len(records)
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error deleting old prices for %s (%s): %s", symbol, timeframe, exc)
+        return 0
+    finally:
+        session.close()
+
+
+def _derive_pattern_type(pattern_name: str) -> str:
+    lowered = pattern_name.lower()
+    if "bullish" in lowered:
+        return "bullish"
+    if "bearish" in lowered:
+        return "bearish"
+    return pattern_name.split(" ", 1)[0].lower()
+
+
+def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+
+    table = DetectedPattern.__table__
+    insert_stmt = pg_insert(table).values(rows)
+    upsert_stmt = insert_stmt.on_conflict_do_update(
+        index_elements=list(DETECTED_PATTERN_DEDUPE_COLUMNS),
+        set_={
+            "analysis_id": insert_stmt.excluded.analysis_id,
+            "detected_at": insert_stmt.excluded.detected_at,
+            "pattern_type": insert_stmt.excluded.pattern_type,
+            "confidence": insert_stmt.excluded.confidence,
+            "confirmed": insert_stmt.excluded.confirmed,
+            "structure_detected": insert_stmt.excluded.structure_detected,
+            "signal": insert_stmt.excluded.signal,
+            "pre_trend": insert_stmt.excluded.pre_trend,
+            "post_trend": insert_stmt.excluded.post_trend,
+        },
+    )
+    session.execute(upsert_stmt)
+    return len(rows)
+
+
+def insert_detected_patterns(
+    analysis_id: str,
+    instrument: str,
+    timeframe: str,
+    patterns: list[Pattern],
+    pre_trend: TrendDirection,
+    post_trend: TrendDirection,
+) -> int:
+    if not patterns:
+        return 0
+
+    session = get_db_session()
+    try:
+        rows: list[dict[str, Any]] = []
+        for pattern in patterns:
+            category = str(pattern.type.value)
+            window_start = int(pattern.metadata.get("window_start", 0))
+            window_end = int(pattern.metadata.get("window_end", window_start))
+            confidence = float(pattern.confidence)
+            confirmed = bool(pattern.metadata.get("confirmed", True))
+            structure_detected = bool(pattern.metadata.get("structure_detected", confirmed))
+            pattern_type = str(pattern.metadata.get("pattern_type", _derive_pattern_type(pattern.name)))
+
+            signal_payload = {
+                "confirmed": confirmed,
+                "structure_detected": structure_detected,
+                "confidence": confidence,
+                "confidence_breakdown": pattern.metadata.get("confidence_breakdown", {}),
+                "confidence_metadata": pattern.metadata.get("confidence_metadata", {}),
+            }
+
+            pre_trend_payload = {
+                "label": pattern.metadata.get("pretrend_label") or pre_trend.value,
+                "strength": pattern.metadata.get("pretrend_strength"),
+            }
+            post_trend_payload = {
+                "label": pattern.metadata.get("posttrend_label") or post_trend.value,
+                "strength": pattern.metadata.get("post_trend_strength"),
+                "realized_move_pct": pattern.metadata.get("realized_move_pct"),
+            }
+
+            rows.append(
+                {
+                    "analysis_id": analysis_id,
+                    "instrument": instrument,
+                    "timeframe": timeframe,
+                    "detected_at": pattern.end_time,
+                    "pattern": pattern.name,
+                    "category": category,
+                    "pattern_type": pattern_type,
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "confidence": confidence,
+                    "confirmed": confirmed,
+                    "structure_detected": structure_detected,
+                    "signal": signal_payload,
+                    "pre_trend": pre_trend_payload,
+                    "post_trend": post_trend_payload,
+                }
+            )
+
+        _upsert_detected_patterns_rows(session, rows)
+        session.commit()
+        logger.debug("Upserted %d detected patterns for %s", len(rows), instrument)
+        return len(rows)
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error inserting detected patterns: %s", exc)
+        raise
+    finally:
+        session.close()
+
+
+def _parse_detected_at(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc)
+
+
+def _default_pattern_timeframe_for_category(category: str) -> str:
+    normalized = category.strip().lower()
+    if normalized == "harmonic":
+        return "1y"
+    if normalized == "chart":
+        return "5d"
+    if normalized == "candlestick":
+        return "1h"
+    return "1h"
+
+
+def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
+    instrument = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+    if not instrument:
+        raise ValueError("Kafka pattern payload missing stock_ticker/instrument")
+
+    category = str(payload.get("pattern_type") or payload.get("category") or "").strip().lower()
+    if not category:
+        raise ValueError("Kafka pattern payload missing pattern_type/category")
+
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        logger.debug("Pattern payload for %s has no dict result payload", instrument)
+        return 0
+
+    default_analysis_id = str(payload.get("analysis_id") or f"kafka-{category}-{uuid4().hex}")
+
+    session = get_db_session()
+    try:
+        pattern_name = str(result.get("pattern") or "").strip()
+        if not pattern_name:
+            logger.warning("Skipping pattern result without pattern name for %s", instrument)
+            return 0
+
+        entry_category = str(result.get("category") or category).strip().lower() or category
+        entry_timeframe = _default_pattern_timeframe_for_category(entry_category)
+        signal_payload = result.get("signal") if isinstance(result.get("signal"), dict) else {}
+        pre_trend_payload = result.get("pre_trend") if isinstance(result.get("pre_trend"), dict) else {}
+        post_trend_payload = result.get("post_trend") if isinstance(result.get("post_trend"), dict) else {}
+
+        confirmed = bool(result.get("confirmed", signal_payload.get("confirmed", True)))
+        confidence = float(result.get("confidence", signal_payload.get("confidence", 0.0)))
+        structure_detected = bool(signal_payload.get("structure_detected", confirmed))
+
+        window_start_raw = result.get("window_start", 0)
+        window_end_raw = result.get("window_end", window_start_raw if window_start_raw is not None else 0)
+
+        window_start = int(window_start_raw) if window_start_raw is not None else 0
+        window_end = int(window_end_raw) if window_end_raw is not None else window_start
+
+        row_analysis_id = str(result.get("analysis_id") or default_analysis_id)
+        detected_at = _parse_detected_at(
+            result.get("detected_at") or result.get("timestamp") or payload.get("detected_at") or payload.get("timestamp")
+        )
+
+        _upsert_detected_patterns_rows(
+            session,
+            [
+                {
+                    "analysis_id": row_analysis_id,
+                    "instrument": instrument,
+                    "timeframe": entry_timeframe,
+                    "detected_at": detected_at,
+                    "pattern": pattern_name,
+                    "category": entry_category,
+                    "pattern_type": str(result.get("pattern_type") or category),
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "confidence": confidence,
+                    "confirmed": confirmed,
+                    "structure_detected": structure_detected,
+                    "signal": signal_payload,
+                    "pre_trend": pre_trend_payload,
+                    "post_trend": post_trend_payload,
+                }
+            ],
+        )
+        session.commit()
+        logger.debug("Upserted 1 kafka detected pattern for %s (%s)", instrument, category)
+        return 1
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def get_detected_patterns(
+    category: str, instrument: str, days_lookback: Optional[int] = None
+) -> list[DetectedPattern]:
+    if days_lookback is None:
+        category_lower = category.lower()
+        if category_lower == "candlestick":
+            days_lookback = settings.pattern_lookback_candlestick_days
+        elif category_lower == "chart":
+            days_lookback = settings.pattern_lookback_chart_days
+        elif category_lower == "harmonic":
+            days_lookback = settings.pattern_lookback_harmonic_days
+        else:
+            days_lookback = 30
+
+    session = get_db_session()
+    try:
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=days_lookback)
+        stmt = (
+            select(DetectedPattern)
+            .where(
+                DetectedPattern.instrument == instrument.upper(),
+                DetectedPattern.category == category.lower(),
+                DetectedPattern.detected_at >= cutoff_date,
+            )
+            .order_by(DetectedPattern.detected_at.desc())
+        )
+        results = session.execute(stmt).scalars().all()
+        logger.debug(
+            "Retrieved %d detected patterns for %s (%s) from last %d days",
+            len(results),
+            instrument,
+            category,
+            days_lookback,
+        )
+        return results
+    except Exception as exc:
+        logger.error(
+            "Error fetching detected patterns for %s (%s): %s", instrument, category, exc
+        )
+        return []
+    finally:
+        session.close()
+
+
+def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
+    """
+    Search for a stock by ticker symbol.
+    Returns stock information if found, None otherwise.
+    """
+    if not query:
+        return None
+
+    session = get_db_session()
+    try:
+        symbol_upper = query.upper().strip()
+        
+        # Query for the stock by symbol
+        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+
+        if stock is None:
+            logger.debug("Stock search: %s not found", symbol_upper)
+            return None
+        
+        # Return stock information
+        stock_info = {
+            "ticker": stock.symbol,
+            "companyName": stock.stock_name or symbol_upper,
+            "exchange": stock.stock_exchange or "UNKNOWN",
+            "isValid": True,
+        }
+        
+        logger.debug(
+            "Stock search: Found %s - %s",
+            symbol_upper,
+            stock.stock_name,
+        )
+        return stock_info
+    except Exception as exc:
+        logger.error("Error searching for stock %s: %s", query, exc)
+        return None
+    finally:
+        session.close()
+
+
+def get_pattern_signals_by_ticker_and_category(
+    ticker: str,
+    category: str,
+) -> list[dict[str, Any]]:
+    """
+    Fetch pattern signal rows for a ticker/category pair.
+
+    Returned keys per row:
+    - stock_ticker
+    - stock_name
+    - pattern_name
+    - pattern_category
+    - signal_direction
+    - confidence_score
+    - created_at
+    """
+    ticker_upper = ticker.strip().upper()
+    category_lower = category.strip().lower()
+    if not ticker_upper or not category_lower:
+        return []
+
+    session = get_db_session()
+    try:
+        stmt = text(
+            """
+            SELECT
+                dp.instrument AS stock_ticker,
+                COALESCE(s.stock_name, dp.instrument) AS stock_name,
+                dp.pattern AS pattern_name,
+                dp.category AS pattern_category,
+                COALESCE(
+                    dp.signal ->> 'direction',
+                    NULLIF(dp.pattern_type, ''),
+                    CASE
+                        WHEN LOWER(dp.pattern) LIKE '%bullish%' THEN 'bullish'
+                        WHEN LOWER(dp.pattern) LIKE '%bearish%' THEN 'bearish'
+                        ELSE 'neutral'
+                    END
+                ) AS signal_direction,
+                dp.confidence AS confidence_score,
+                dp.detected_at AS created_at
+            FROM detected_patterns AS dp
+            LEFT JOIN stocks AS s
+                ON s.symbol = dp.instrument
+            WHERE dp.instrument = :ticker
+              AND dp.category = :category
+            ORDER BY dp.detected_at DESC
+            """
+        )
+
+        rows = session.execute(
+            stmt,
+            {
+                "ticker": ticker_upper,
+                "category": category_lower,
+            },
+        ).mappings().all()
+
+        return [dict(row) for row in rows]
+    except Exception as exc:
+        logger.error(
+            "Error fetching pattern signals for %s (%s): %s",
+            ticker_upper,
+            category_lower,
+            exc,
+        )
+        return []
+    finally:
+        session.close()
