@@ -22,12 +22,10 @@ from app.services.ingestion_worker import periodic_ingestion_worker
 from app.services.report_cache import get_latest_report_from_cache
 from app.services.sample_data import generate_sample_candles
 from app.services.store import analysis_store, latest_analysis_by_instrument
-from app.services.database_service import get_candles_from_db, get_financial_prices, get_detected_patterns, search_stock
+from app.services.database_service import get_financial_prices, get_detected_patterns, search_stock
 from app.services.kafka_financial_consumer import financial_price_consumer
 from app.services.kafka_pattern_consumer import pattern_consumer
 from app.services.cache_service import (
-    get_candles_from_cache,
-    cache_candles,
     get_prices_from_cache,
     cache_prices,
     get_detected_patterns_from_cache,
@@ -158,33 +156,6 @@ def get_context_by_instrument(instrument: str) -> AnalysisResult:
 
     raise HTTPException(status_code=404, detail=f"Stock '{instrument}' is not available")
 
-
-@router.get("/candles/{instrument}", response_model=list[Candle])
-def get_candles(instrument: str, timeframe: str = "1h", limit: int = 100) -> list[Candle]:
-    # Validate limit parameter
-    if limit < 1 or limit > 1000:
-        raise HTTPException(status_code=422, detail="Limit must be between 1 and 1000")
-    
-    instrument_upper = instrument.upper()
-    timeframe_normalized = _validate_timeframe(timeframe)
-    
-    # Step 1: Try Redis cache (fastest - ~1ms)
-    cached_candles = get_candles_from_cache(instrument_upper, timeframe_normalized, limit)
-    if cached_candles:
-        return cached_candles
-    
-    # Step 2: Cache miss - fetch from database (~10-100ms)
-    db_candles = get_candles_from_db(instrument_upper, timeframe=timeframe_normalized, limit=limit)
-    if not db_candles:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No candle data found for instrument '{instrument}'"
-        )
-    
-    # Step 3: Cache the database result for future requests
-    cache_candles(instrument_upper, timeframe_normalized, db_candles)
-
-    return db_candles
 
 
 @router.get("/financial-prices/{instrument}")
