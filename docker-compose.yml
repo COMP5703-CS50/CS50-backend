@@ -6,9 +6,9 @@ services:
       - "8000:8000"
     environment:
       - PYTHONUNBUFFERED=1
-      - SCHEDULER_ENABLED=true
+      - SCHEDULER_ENABLED=false
       - SCHEDULER_INTERVAL_MINUTES=5
-      - SCHEDULER_USE_SAMPLE_DATA=true
+      - SCHEDULER_USE_SAMPLE_DATA=false
       - SCHEDULER_INSTRUMENTS=AAPL,MSFT,BTCUSD
       - REDIS_ENABLED=true
       - REDIS_URL=redis://redis:6379/0

@@ -42,8 +42,8 @@ _TIMEFRAME_PARAM_MAP: dict[str, str] = {
 }
 
 _TIMEFRAME_LIMIT_MAP: dict[str, int] = {
-    "short": 60,
-    "medium": 120,
+    "short": 390,   # full trading day of 1m candles (6.5h × 60min)
+    "medium": 160,  # full month of market-hours 1h candles (~22 trading days × 6.5h)
     "long": 365,
 }
 
