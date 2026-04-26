@@ -1,7 +1,7 @@
 import json
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from confluent_kafka import Consumer, KafkaError
@@ -108,14 +108,19 @@ class BaseFinancialPriceConsumer:
                 stock_exchange = str(stock_exchange).strip() or None
 
             symbol = str(data["symbol"]).upper()
+            open_price = float(data["open"])
+            high_price = float(data["high"])
+            low_price = float(data["low"])
+            close_price = float(data["close"])
+
             insert_financial_price(
                 timeframe=self.timeframe,
                 symbol=symbol,
                 datetime_val=timestamp,
-                open_price=float(data["open"]),
-                high_price=float(data["high"]),
-                low_price=float(data["low"]),
-                close_price=float(data["close"]),
+                open_price=open_price,
+                high_price=high_price,
+                low_price=low_price,
+                close_price=close_price,
                 volume=int(data["volume"]),
                 stock_name=stock_name,
                 stock_exchange=stock_exchange,
@@ -228,4 +233,3 @@ class BaseFinancialPriceConsumer:
             "messages_failed": self.messages_failed,
             "last_error": self.last_error,
         }
-

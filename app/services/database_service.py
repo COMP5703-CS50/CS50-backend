@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, TypeAlias
 from uuid import uuid4
 
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -322,7 +322,8 @@ def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]])
             "confirmed": insert_stmt.excluded.confirmed,
             "structure_detected": insert_stmt.excluded.structure_detected,
             "signal": insert_stmt.excluded.signal,
-            "context_score": insert_stmt.excluded.context_score,
+            # Preserve existing context_score if new value is NULL
+            "context_score": func.coalesce(insert_stmt.excluded.context_score, table.c.context_score),
             "pre_trend": insert_stmt.excluded.pre_trend,
             "post_trend": insert_stmt.excluded.post_trend,
         },
@@ -424,9 +425,9 @@ def _default_pattern_timeframe_for_category(category: str) -> str:
     if normalized == "harmonic":
         return "1y"
     if normalized == "chart":
-        return "5d"
-    if normalized == "candlestick":
         return "1h"
+    if normalized == "candlestick":
+        return "1m"
     return "1h"
 
 
