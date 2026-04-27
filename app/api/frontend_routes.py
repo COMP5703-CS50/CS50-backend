@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from app.models.schemas import (
@@ -20,8 +21,10 @@ from app.services.database_service import get_candles_from_db
 from app.services.stock_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
 from app.services.stock_summary_service import generate_stock_pattern_summary
 from app.services.external_stock_analysis_service import external_stock_analysis_service
+from app.services.translation_service import translate_stock_analysis_response, translate_text
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # Maps the frontend tab identifiers (short/medium/long) to pattern categories
 _MODE_PARAM_MAP: dict[str, ModeEnum] = {
@@ -54,6 +57,18 @@ def _resolve_timeframe(timeframe: str) -> tuple[str, int]:
     if mapped is None:
         raise HTTPException(status_code=422, detail="timeframe must be one of: short, medium, long")
     return mapped, _TIMEFRAME_LIMIT_MAP[normalized]
+
+
+def _resolve_language_code(accept_language: str | None) -> str | None:
+    if not accept_language:
+        return None
+
+    primary = accept_language.split(",", 1)[0].strip()
+    if not primary:
+        return None
+
+    code = primary.split(";", 1)[0].strip()
+    return code or None
 
 
 @router.get("/me")
@@ -112,6 +127,7 @@ def get_candles(
 def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
+    accept_language: str | None = Header(default=None, alias="Accept-Language"),
 ) -> StockAnalysisResponse:
     """
     Frontend calls this with ?mode=short|medium|long
@@ -126,6 +142,14 @@ def stock_analysis(
             status_code=404,
             detail=f"No {pattern_type.value} patterns found for {ticker.upper()}",
         )
+
+    language_code = _resolve_language_code(accept_language)
+    if language_code and language_code not in {"en", "en-us", "en-gb"}:
+        try:
+            return translate_stock_analysis_response(result, language_code=language_code)
+        except (ValueError, RuntimeError) as exc:
+            # Fail open so analysis remains available even if translation is unavailable.
+            logger.warning("Analysis translation skipped for %s (%s): %s", ticker.upper(), language_code, exc)
     return result
 
 
@@ -163,6 +187,7 @@ def generate_stock_ai_summary(
         "short",
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
+    accept_language: str | None = Header(default=None, alias="Accept-Language"),
 ) -> StockSummaryResponse:
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:
@@ -183,6 +208,14 @@ def generate_stock_ai_summary(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    language_code = _resolve_language_code(accept_language)
+    if language_code and language_code.lower() not in {"en", "en-us", "en-gb"}:
+        try:
+            summary = translate_text(language_code, summary)
+        except (ValueError, RuntimeError) as exc:
+            # Fail open so summary endpoint still returns if translation is unavailable.
+            logger.warning("Summary translation skipped for %s (%s): %s", normalized_ticker, language_code, exc)
 
     return StockSummaryResponse(
         ticker=normalized_ticker,
