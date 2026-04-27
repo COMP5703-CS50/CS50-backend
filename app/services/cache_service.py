@@ -13,6 +13,8 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+_SUMMARY_CACHE_TTL_SECONDS = 900
+
 # Redis client instance
 _redis_client: Optional[Redis] = None
 
@@ -53,6 +55,53 @@ def _patterns_cache_key(pattern_type: str, instrument: str, lookback_days: int, 
 
 def _stock_directory_cache_key() -> str:
     return "safeguard:stocks:directory"
+
+
+def _summary_cache_key(
+    symbol: str,
+    category: str,
+) -> str:
+    return f"safeguard:summary:{symbol.upper()}:category_{category.lower()}"
+
+
+def cache_stock_summary(
+    symbol: str,
+    category: str,
+    summary: str,
+    ttl_seconds: int = _SUMMARY_CACHE_TTL_SECONDS,
+) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+
+    try:
+        key = _summary_cache_key(symbol, category)
+        client.setex(key, ttl_seconds, summary)
+        logger.debug("Cached AI summary for %s (%s)", symbol, category)
+    except Exception as exc:
+        logger.warning("Failed to cache AI summary: %s", exc)
+
+
+def get_stock_summary_from_cache(
+    symbol: str,
+    category: str,
+) -> Optional[str]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+
+    try:
+        key = _summary_cache_key(symbol, category)
+        summary = client.get(key)
+        if summary is None:
+            logger.debug("Cache miss for AI summary %s (%s)", symbol, category)
+            return None
+
+        logger.debug("Cache hit for AI summary %s (%s)", symbol, category)
+        return summary
+    except Exception as exc:
+        logger.warning("Failed to get AI summary from cache: %s", exc)
+        return None
 
 
 def cache_candles(

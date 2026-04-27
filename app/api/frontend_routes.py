@@ -42,8 +42,8 @@ _TIMEFRAME_PARAM_MAP: dict[str, str] = {
 }
 
 _TIMEFRAME_LIMIT_MAP: dict[str, int] = {
-    "short": 60,
-    "medium": 120,
+    "short": 390,
+    "medium": 720,
     "long": 365,
 }
 
