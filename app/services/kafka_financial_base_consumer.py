@@ -99,13 +99,17 @@ class BaseFinancialPriceConsumer:
                 )
                 return False
 
-            stock_name = data.get("stock_name")
+            stock_name = data.get("name")
             if stock_name is not None:
                 stock_name = str(stock_name).strip() or None
 
-            stock_exchange = data.get("stock_exchange")
+            stock_exchange = data.get("exchange")
             if stock_exchange is not None:
                 stock_exchange = str(stock_exchange).strip() or None
+
+            asset_class = data.get("asset_class")
+            if asset_class is not None:
+                asset_class = str(asset_class).strip() or None
 
             symbol = str(data["symbol"]).upper()
             open_price = float(data["open"])
@@ -122,8 +126,9 @@ class BaseFinancialPriceConsumer:
                 low_price=low_price,
                 close_price=close_price,
                 volume=int(data["volume"]),
-                stock_name=stock_name,
-                stock_exchange=stock_exchange,
+                name=stock_name,
+                exchange=stock_exchange,
+                asset_class=asset_class,
             )
             clear_instrument_cache(symbol)
             return True

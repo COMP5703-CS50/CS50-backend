@@ -18,7 +18,7 @@ from app.models.schemas import (
 from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.cache_service import cache_candles, get_candles_from_cache
 from app.services.database_service import get_candles_from_db
-from app.services.stock_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
+from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
 from app.services.stock_summary_service import generate_stock_pattern_summary
 from app.services.external_stock_analysis_service import external_stock_analysis_service
 from app.services.translation_service import translate_stock_analysis_response, translate_text
@@ -127,7 +127,7 @@ def get_candles(
 def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
-    accept_language: str | None = Header(default=None, alias="Accept-Language"),
+    accept_language: str | None = Header(default="en", alias="Accept-Language"),
 ) -> StockAnalysisResponse:
     """
     Frontend calls this with ?mode=short|medium|long
@@ -187,7 +187,7 @@ def generate_stock_ai_summary(
         "short",
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
-    accept_language: str | None = Header(default=None, alias="Accept-Language"),
+    accept_language: str | None = Header(default="en", alias="Accept-Language"),
 ) -> StockSummaryResponse:
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:

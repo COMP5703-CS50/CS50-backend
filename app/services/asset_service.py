@@ -9,7 +9,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from app.models import Stock
+from app.models import Asset
 from app.models.financial_data import FinancialData1H
 from app.models.schemas import (
     ModeEnum,
@@ -82,7 +82,21 @@ def _get_company_name(ticker: str, db_name: Optional[str] = None) -> str:
 def _get_exchange(ticker: str, db_exchange: Optional[str] = None) -> str:
     if db_exchange:
         return db_exchange
-    info = _KNOWN_STOCKS.get(ticker.upper())
+
+    ticker_upper = ticker.upper()
+    session = get_db_session()
+    try:
+        exchange = session.execute(
+            select(Asset.exchange).where(Asset.symbol == ticker_upper)
+        ).scalar_one_or_none()
+        if isinstance(exchange, str) and exchange.strip():
+            return exchange.strip()
+    except Exception as exc:
+        logger.debug("Asset exchange lookup failed for %s: %s", ticker_upper, exc)
+    finally:
+        session.close()
+
+    info = _KNOWN_STOCKS.get(ticker_upper)
     return info[1] if info else "UNKNOWN"
 
 
@@ -180,8 +194,8 @@ def get_popular_stocks() -> list[PopularStockItem]:
             stmt = (
                 select(FinancialData1H)
                 .options(joinedload(FinancialData1H.stock))
-                .join(Stock, FinancialData1H.stock_id == Stock.id)
-                .where(Stock.symbol == ticker)
+                .join(Asset, FinancialData1H.asset_id == Asset.id)
+                .where(Asset.symbol == ticker)
                 .order_by(FinancialData1H.ts.desc())
                 .limit(2)
             )
@@ -196,8 +210,8 @@ def get_popular_stocks() -> list[PopularStockItem]:
                 )
                 items.append(PopularStockItem(
                     ticker=ticker,
-                    companyName=_get_company_name(ticker, current_stock.stock_name if current_stock else None),
-                    exchange=_get_exchange(ticker, current_stock.stock_exchange if current_stock else None),
+                    companyName=_get_company_name(ticker, current_stock.name if current_stock else None),
+                    exchange=_get_exchange(ticker, current_stock.exchange if current_stock else None),
                     lastPrice=current.close,
                     dailyChange=round(change, 4),
                 ))
@@ -206,8 +220,8 @@ def get_popular_stocks() -> list[PopularStockItem]:
                 current_stock = current.stock or None
                 items.append(PopularStockItem(
                     ticker=ticker,
-                    companyName=_get_company_name(ticker, current_stock.stock_name if current_stock else None),
-                    exchange=_get_exchange(ticker, current_stock.stock_exchange if current_stock else None),
+                    companyName=_get_company_name(ticker, current_stock.name if current_stock else None),
+                    exchange=_get_exchange(ticker, current_stock.exchange if current_stock else None),
                     lastPrice=current.close,
                     dailyChange=0.0,
                 ))
@@ -233,7 +247,20 @@ def get_popular_stocks() -> list[PopularStockItem]:
 def get_stock_directory() -> list[StockDirectoryItem]:
     cached_items = get_stock_directory_from_cache()
     if cached_items is not None:
-        return [StockDirectoryItem(**item) for item in cached_items]
+        normalized_items: list[dict[str, object]] = []
+        for item in cached_items:
+            ticker = str(item.get("ticker", "")).upper()
+            name = item.get("name") or item.get("stockName") or ticker
+            exchange = item.get("exchange") or _get_exchange(ticker)
+            normalized_items.append(
+                {
+                    "ticker": ticker,
+                    "name": str(name),
+                    "exchange": str(exchange),
+                    "assetClass": item.get("assetClass"),
+                }
+            )
+        return [StockDirectoryItem(**item) for item in normalized_items]
 
     rows = get_stock_directory_rows()
     directory = [StockDirectoryItem(**row) for row in rows]
@@ -397,3 +424,4 @@ def search_stocks(query: str) -> SearchResultResponse:
         exchange=info[1] if info else "UNKNOWN",
         isValid=info is not None,
     )
+

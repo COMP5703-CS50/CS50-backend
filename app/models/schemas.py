@@ -148,7 +148,9 @@ class PopularStockItem(BaseModel):
 
 class StockDirectoryItem(BaseModel):
     ticker: str
-    stockName: str
+    name: str
+    exchange: str
+    assetClass: Optional[str] = None
 
 
 class PatternSummary(BaseModel):
