@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
-from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Stock
+from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Asset
 from app.models.schemas import Candle, Pattern, TrendDirection
 from app.services.cache_service import clear_stock_directory_cache
 
@@ -70,9 +70,10 @@ def _normalize_symbol(symbol: str) -> str:
 
 def insert_or_update_stock(
     symbol: str,
-    stock_name: Optional[str] = None,
-    stock_exchange: Optional[str] = None,
-) -> Stock:
+    name: Optional[str] = None,
+    exchange: Optional[str] = None,
+    asset_class: Optional[str] = None,
+) -> Asset:
     """
     Insert or update a stock record. If stock with given symbol already exists, update it.
     Otherwise, create a new record.
@@ -84,14 +85,16 @@ def insert_or_update_stock(
         symbol_upper = _normalize_symbol(symbol)
 
         # Try to find existing stock by symbol
-        existing_stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        existing_stock = session.query(Asset).filter(Asset.symbol == symbol_upper).first()
 
         if existing_stock:
             # Update existing stock record
-            if stock_name is not None:
-                existing_stock.stock_name = stock_name.strip() if stock_name else None
-            if stock_exchange is not None:
-                existing_stock.stock_exchange = stock_exchange.strip() if stock_exchange else None
+            if name is not None:
+                existing_stock.name = name.strip() if name else None
+            if exchange is not None:
+                existing_stock.exchange = exchange.strip() if exchange else None
+            if asset_class is not None:
+                existing_stock.asset_class = asset_class.strip() if asset_class else None
             existing_stock.updated_at = datetime.now(timezone.utc)
             session.commit()
             clear_stock_directory_cache()
@@ -99,10 +102,11 @@ def insert_or_update_stock(
             return existing_stock
         else:
             # Create new stock record
-            new_stock = Stock(
+            new_stock = Asset(
                 symbol=symbol_upper,
-                stock_name=stock_name.strip() if stock_name else None,
-                stock_exchange=stock_exchange.strip() if stock_exchange else None,
+                name=name.strip() if name else None,
+                exchange=exchange.strip() if exchange else None,
+                asset_class=asset_class.strip() if asset_class else None,
             )
             session.add(new_stock)
             session.commit()
@@ -120,14 +124,16 @@ def insert_or_update_stock(
 def get_stock_directory_rows() -> list[dict[str, str]]:
     session = get_db_session()
     try:
-        stmt = select(Stock.symbol, Stock.stock_name).order_by(Stock.symbol.asc())
+        stmt = select(Asset.symbol, Asset.name, Asset.exchange, Asset.asset_class).order_by(Asset.symbol.asc())
         rows = session.execute(stmt).all()
         return [
             {
                 "ticker": symbol,
-                "stockName": stock_name.strip() if isinstance(stock_name, str) and stock_name.strip() else symbol,
+                "name": asset_name.strip() if isinstance(asset_name, str) and asset_name.strip() else symbol,
+                "exchange": exchange.strip() if isinstance(exchange, str) and exchange.strip() else "UNKNOWN",
+                "assetClass": asset_class.strip() if isinstance(asset_class, str) and asset_class.strip() else None,
             }
-            for symbol, stock_name in rows
+            for symbol, asset_name, exchange, asset_class in rows
         ]
     except Exception as exc:
         logger.error("Error fetching stock directory rows: %s", exc)
@@ -145,8 +151,9 @@ def insert_financial_price(
     low_price: float,
     close_price: float,
     volume: int,
-    stock_name: Optional[str] = None,
-    stock_exchange: Optional[str] = None,
+    name: Optional[str] = None,
+    exchange: Optional[str] = None,
+    asset_class: Optional[str] = None,
 ) -> Optional[FinancialDataModel]:
     """
     Insert or update financial price data. Automatically creates or updates the associated stock record.
@@ -160,13 +167,14 @@ def insert_financial_price(
         # Insert or update stock first
         stock = insert_or_update_stock(
             symbol=symbol_upper,
-            stock_name=stock_name,
-            stock_exchange=stock_exchange,
+            name=name,
+            exchange=exchange,
+            asset_class=asset_class,
         )
 
         # Check if record already exists
         existing = session.query(model).filter(
-            model.stock_id == stock.id,
+            model.asset_id == stock.id,
             model.ts == datetime_val,
         ).first()
 
@@ -181,7 +189,7 @@ def insert_financial_price(
         else:
             # Create new record
             price = model(
-                stock_id=stock.id,
+                asset_id=stock.id,
                 ts=datetime_val,
                 open=open_price,
                 high=high_price,
@@ -223,14 +231,14 @@ def get_financial_prices(
         symbol_upper = _normalize_symbol(symbol)
 
         # Find stock by symbol
-        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        stock = session.query(Asset).filter(Asset.symbol == symbol_upper).first()
         if stock is None:
             logger.debug("Stock not found for symbol=%s", symbol_upper)
             return []
 
         stmt = (
             select(model)
-            .where(model.stock_id == stock.id)
+            .where(model.asset_id == stock.id)
             .order_by(model.ts.desc())
             .limit(limit)
             .offset(offset)
@@ -267,14 +275,14 @@ def delete_old_prices(symbol: str, timeframe: str = "1h", keep_days: int = 365) 
         symbol_upper = _normalize_symbol(symbol)
 
         # Find stock by symbol
-        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        stock = session.query(Asset).filter(Asset.symbol == symbol_upper).first()
         if stock is None:
             logger.debug("Stock not found for symbol=%s", symbol_upper)
             return 0
 
         cutoff_date = datetime.now(timezone.utc) - timedelta(days=keep_days)
         stmt = select(model).where(
-            model.stock_id == stock.id,
+            model.asset_id == stock.id,
             model.ts < cutoff_date,
         )
         records = session.execute(stmt).scalars().all()
@@ -567,7 +575,7 @@ def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
         symbol_upper = query.upper().strip()
         
         # Query for the stock by symbol
-        stock = session.query(Stock).filter(Stock.symbol == symbol_upper).first()
+        stock = session.query(Asset).filter(Asset.symbol == symbol_upper).first()
 
         if stock is None:
             logger.debug("Stock search: %s not found", symbol_upper)
@@ -576,15 +584,15 @@ def search_stock(query: str, timeframe: str = "1h") -> Optional[dict]:
         # Return stock information
         stock_info = {
             "ticker": stock.symbol,
-            "companyName": stock.stock_name or symbol_upper,
-            "exchange": stock.stock_exchange or "UNKNOWN",
+            "companyName": stock.name or symbol_upper,
+            "exchange": stock.exchange or "UNKNOWN",
             "isValid": True,
         }
         
         logger.debug(
             "Stock search: Found %s - %s",
             symbol_upper,
-            stock.stock_name,
+            stock.name,
         )
         return stock_info
     except Exception as exc:
@@ -621,7 +629,7 @@ def get_pattern_signals_by_ticker_and_category(
             """
             SELECT
                 dp.instrument AS stock_ticker,
-                COALESCE(s.stock_name, dp.instrument) AS stock_name,
+                COALESCE(s.name, dp.instrument) AS stock_name,
                 dp.pattern AS pattern_name,
                 dp.category AS pattern_category,
                 COALESCE(
@@ -636,7 +644,7 @@ def get_pattern_signals_by_ticker_and_category(
                 dp.confidence AS confidence_score,
                 dp.detected_at AS created_at
             FROM detected_patterns AS dp
-            LEFT JOIN stocks AS s
+            LEFT JOIN assets AS s
                 ON s.symbol = dp.instrument
             WHERE dp.instrument = :ticker
               AND dp.category = :category
