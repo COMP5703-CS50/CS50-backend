@@ -159,6 +159,7 @@ class PatternSummary(BaseModel):
     signal: Optional[Dict[str, Any]] = None
     pre_trend: Optional[Dict[str, Any]] = None
     post_trend: Optional[Dict[str, Any]] = None
+    detected_at: Optional[datetime] = None
 
 
 class StockAnalysisResponse(BaseModel):

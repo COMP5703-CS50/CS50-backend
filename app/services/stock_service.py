@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -106,6 +107,20 @@ def _extract_context_score_fields(context_score: object) -> tuple[Optional[float
     bias_raw = context_score.get("bias")
     bias = str(bias_raw).strip() if bias_raw is not None else ""
     return score, (bias or None)
+
+
+def _get_category_context_score(ticker: str, category: str) -> float:
+    """Fetch the most recent context_score.score for a ticker+category from DB. Returns 0.0 if not found."""
+    patterns = get_detected_patterns(category, ticker)
+    if patterns:
+        p = patterns[0]
+        if p.context_score and isinstance(p.context_score, dict):
+            raw = p.context_score.get("score")
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                pass
+    return 0.0
 
 
 def _format_pattern_name(raw: str) -> str:
@@ -321,7 +336,10 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
 
     _, _, short_score, medium_score, long_score = classify_context(pattern_objs)
 
-    technical_context_score = _compute_technical_context_score(db_patterns)
+    short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
+    medium_ctx = _get_category_context_score(ticker_upper, "chart")
+    long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
+    technical_context_score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
 
     top = db_patterns[0]
     pre_label = (top.pre_trend or {}).get("label", "sideways")
@@ -348,6 +366,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
                 signal=dict(p.signal or {}),
                 pre_trend=dict(p.pre_trend or {}),
                 post_trend=dict(p.post_trend or {}),
+                detected_at=p.detected_at if pattern_type == ModeEnum.CANDLESTICK else None,
             )
             for p in db_patterns[:5]
         ],
