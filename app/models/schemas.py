@@ -164,6 +164,14 @@ class PatternSummary(BaseModel):
     detected_at: Optional[datetime] = None
 
 
+class TechnicalContextScoreResponse(BaseModel):
+    ticker: str
+    technicalContextScore: float
+    shortScore: float
+    mediumScore: float
+    longScore: float
+
+
 class StockAnalysisResponse(BaseModel):
     ticker: str
     companyName: str
@@ -172,7 +180,6 @@ class StockAnalysisResponse(BaseModel):
     patterns: List[PatternSummary] = Field(default_factory=list)
     patternName: List[str] = Field(default_factory=list)
     confidenceScore: List[float] = Field(default_factory=list)
-    technicalContextScore: float = 0.0
     trend: str = "neutral"
     interpretation: str = ""
     shortScore: float = 0.0

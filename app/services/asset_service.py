@@ -399,7 +399,6 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
         ],
         patternName=[_format_pattern_name(p.pattern) for p in db_patterns[:5]],
         confidenceScore=[p.confidence for p in db_patterns[:5]],
-        technicalContextScore=technical_context_score,
         trend=_format_trend(trend),
         interpretation=(top.signal or {}).get(
             "interpretation",
@@ -408,6 +407,23 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
         shortScore=round(short_score, 4),
         mediumScore=round(medium_score, 4),
         longScore=round(long_score, 4),
+    )
+
+
+def get_technical_context_score(ticker: str):
+    """Return the technical context score for a ticker across all 3 categories."""
+    from app.models.schemas import TechnicalContextScoreResponse
+    ticker_upper = ticker.strip().upper()
+    short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
+    medium_ctx = _get_category_context_score(ticker_upper, "chart")
+    long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
+    score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
+    return TechnicalContextScoreResponse(
+        ticker=ticker_upper,
+        technicalContextScore=score,
+        shortScore=round(short_ctx, 3),
+        mediumScore=round((medium_ctx - 50.0) / 50.0, 3),
+        longScore=round(long_ctx, 3),
     )
 
 

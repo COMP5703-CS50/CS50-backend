@@ -14,11 +14,12 @@ from app.models.schemas import (
     StockAnalysisResponse,
     StockDirectoryItem,
     StockSummaryResponse,
+    TechnicalContextScoreResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.cache_service import cache_candles, get_candles_from_cache
 from app.services.database_service import get_candles_from_db
-from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks
+from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks, get_technical_context_score
 from app.services.stock_summary_service import generate_stock_pattern_summary
 from app.services.external_stock_analysis_service import external_stock_analysis_service
 from app.services.translation_service import translate_stock_analysis_response, translate_text
@@ -151,6 +152,21 @@ def stock_analysis(
             # Fail open so analysis remains available even if translation is unavailable.
             logger.warning("Analysis translation skipped for %s (%s): %s", ticker.upper(), language_code, exc)
     return result
+
+
+@router.get("/stocks/{ticker}/context-score", response_model=TechnicalContextScoreResponse)
+def stock_technical_context_score(ticker: str) -> TechnicalContextScoreResponse:
+    """
+    Returns the technical context score for a ticker across all 3 pattern categories.
+    shortScore  = candlestick context score (-1 to +1)
+    mediumScore = chart context score normalized to (-1 to +1)
+    longScore   = harmonic context score (-1 to +1)
+    technicalContextScore = average of all three
+    """
+    try:
+        return get_technical_context_score(ticker)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/stocks/{ticker}/export")
