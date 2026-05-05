@@ -20,7 +20,7 @@ from app.models.schemas import (
 from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.cache_service import cache_candles, get_candles_from_cache
 from app.services.database_service import get_candles_from_db
-from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks, get_technical_context_score
+from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks, get_technical_context_score, increment_search_count
 from app.services.stock_summary_service import generate_stock_pattern_summaries
 from app.services.external_stock_analysis_service import external_stock_analysis_service
 from app.services.translation_service import translate_stock_analysis_response, translate_text
@@ -92,6 +92,13 @@ def search_stock_frontend(
     q: str = Query(..., min_length=1),
 ) -> SearchResultResponse:
     return search_stocks(q)
+
+
+@router.post("/stocks/{ticker}/track-search")
+def track_stock_search(ticker: str) -> dict[str, Any]:
+    """Increment search count for a ticker in the assets table."""
+    increment_search_count(ticker.strip().upper())
+    return {"ticker": ticker.strip().upper(), "tracked": True}
 
 
 @router.get("/stocks/list", response_model=list[StockDirectoryItem])
