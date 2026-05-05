@@ -187,9 +187,12 @@ class StockAnalysisResponse(BaseModel):
     longScore: float = 0.0
 
 
-class StockSummaryResponse(BaseModel):
-    ticker: str
-    category: ModeEnum
+class PatternSummaryItem(BaseModel):
+    pattern_name: str
     summary: str
 
 
+class StockSummaryResponse(BaseModel):
+    ticker: str
+    category: ModeEnum
+    summaries: List[PatternSummaryItem]

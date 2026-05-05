@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from app.models.schemas import (
     Candle,
     ModeEnum,
+    PatternSummaryItem,
     PopularStockItem,
     SearchResultResponse,
     StockAnalysisResponse,
@@ -20,7 +21,7 @@ from app.services.csv_export_service import build_pattern_signals_csv
 from app.services.cache_service import cache_candles, get_candles_from_cache
 from app.services.database_service import get_candles_from_db
 from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks, get_technical_context_score
-from app.services.stock_summary_service import generate_stock_pattern_summary
+from app.services.stock_summary_service import generate_stock_pattern_summaries
 from app.services.external_stock_analysis_service import external_stock_analysis_service
 from app.services.translation_service import translate_stock_analysis_response, translate_text
 
@@ -214,7 +215,7 @@ def generate_stock_ai_summary(
 
     normalized_ticker = ticker.strip().upper()
     try:
-        summary = generate_stock_pattern_summary(
+        summaries = generate_stock_pattern_summaries(
             symbol=normalized_ticker,
             category=mapped_mode.value,
         )
@@ -228,7 +229,7 @@ def generate_stock_ai_summary(
     language_code = _resolve_language_code(accept_language)
     if language_code and language_code.lower() not in {"en", "en-us", "en-gb"}:
         try:
-            summary = translate_text(language_code, summary)
+            summaries = [{'pattern_name': item['pattern_name'], 'summary': translate_text(language_code, item['summary'])} for item in summaries]
         except (ValueError, RuntimeError) as exc:
             # Fail open so summary endpoint still returns if translation is unavailable.
             logger.warning("Summary translation skipped for %s (%s): %s", normalized_ticker, language_code, exc)
@@ -236,7 +237,7 @@ def generate_stock_ai_summary(
     return StockSummaryResponse(
         ticker=normalized_ticker,
         category=mapped_mode,
-        summary=summary,
+        summaries=[PatternSummaryItem(pattern_name=item['pattern_name'], summary=item['summary']) for item in summaries],
     )
 
 
@@ -263,4 +264,3 @@ def run_analysis_external_stock(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-
