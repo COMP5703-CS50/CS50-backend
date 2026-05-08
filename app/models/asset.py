@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Column, String, TIMESTAMP, func
+from sqlalchemy import Column, Integer, String, TIMESTAMP, func
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.models.base import Base
@@ -15,6 +15,7 @@ class Asset(Base):
     name = Column(String, nullable=True)
     exchange = Column(String, nullable=True)
     asset_class = Column(String, nullable=True)
+    search_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), server_default=func.now())
     updated_at = Column(
         TIMESTAMP(timezone=True),

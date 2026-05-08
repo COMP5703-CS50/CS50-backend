@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import joinedload
 
 from app.models import Asset
@@ -171,9 +171,46 @@ def _static_popular(ticker: str) -> PopularStockItem:
     )
 
 
+def increment_search_count(ticker: str) -> None:
+    """Increment search_count for a ticker in the assets table. Upserts the asset row if missing."""
+    ticker_upper = ticker.strip().upper()
+    session = get_db_session()
+    try:
+        asset = session.execute(
+            select(Asset).where(Asset.symbol == ticker_upper)
+        ).scalar_one_or_none()
+        if asset is not None:
+            asset.search_count = (asset.search_count or 0) + 1
+            session.commit()
+        else:
+            # Asset not yet in DB — insert it with search_count=1
+            new_asset = Asset(
+                symbol=ticker_upper,
+                name=_get_company_name(ticker_upper),
+                exchange=_KNOWN_STOCKS.get(ticker_upper, (None, "UNKNOWN"))[1],
+                search_count=1,
+            )
+            session.add(new_asset)
+            session.commit()
+    except Exception as exc:
+        logger.warning("increment_search_count failed for %s: %s", ticker_upper, exc)
+        session.rollback()
+    finally:
+        session.close()
+
+    # Invalidate popular_stocks cache so next fetch reflects the new count
+    try:
+        from app.services.cache_service import _get_redis_client
+        client = _get_redis_client()
+        if client is not None:
+            client.delete("safeguard:popular_stocks")
+    except Exception:
+        pass
+
+
 def get_popular_stocks() -> list[PopularStockItem]:
-    """Try Redis cache, then DB for recent prices; fall back to static list."""
-    # Check Redis first
+    """Return top 4 most-searched stocks (by search_count in assets table).
+    Falls back to static list if no search data exists yet."""
     from app.services.cache_service import _get_redis_client
     import json
     client = _get_redis_client()
@@ -187,10 +224,27 @@ def get_popular_stocks() -> list[PopularStockItem]:
         except Exception as exc:
             logger.warning("Redis popular_stocks cache read failed: %s", exc)
 
+    # Fetch top 4 tickers by search_count from assets table
+    popular_tickers = _POPULAR_TICKERS  # fallback
+    session = get_db_session()
+    try:
+        top_assets = session.execute(
+            select(Asset.symbol)
+            .where(Asset.search_count > 0)
+            .order_by(Asset.search_count.desc())
+            .limit(4)
+        ).scalars().all()
+        if top_assets:
+            popular_tickers = list(top_assets)
+    except Exception as exc:
+        logger.warning("get_popular_stocks search_count query failed: %s", exc)
+    finally:
+        session.close()
+
     items: list[PopularStockItem] = []
     session = get_db_session()
     try:
-        for ticker in _POPULAR_TICKERS:
+        for ticker in popular_tickers:
             stmt = (
                 select(FinancialData1H)
                 .options(joinedload(FinancialData1H.stock))
@@ -233,11 +287,11 @@ def get_popular_stocks() -> list[PopularStockItem]:
     finally:
         session.close()
 
-    result = items if items else [_static_popular(t) for t in _POPULAR_TICKERS]
+    result = items if items else [_static_popular(t) for t in popular_tickers]
 
     if client is not None:
         try:
-            client.setex(cache_key, 60, json.dumps([i.model_dump() for i in result]))
+            client.setex(cache_key, 5, json.dumps([i.model_dump() for i in result]))
         except Exception as exc:
             logger.warning("Redis popular_stocks cache write failed: %s", exc)
 
