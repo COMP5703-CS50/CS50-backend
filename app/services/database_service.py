@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 from app.models import Base, DetectedPattern, FinancialData1H, FinancialData1M, FinancialData1Y, Asset
 from app.models.schemas import Candle, Pattern, TrendDirection
-from app.services.cache_service import clear_stock_directory_cache
+from app.services.cache_service import clear_stock_directory_cache, clear_instrument_cache
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +219,109 @@ def insert_financial_price(
         session.close()
 
 
+def bulk_insert_financial_prices(
+    timeframe: str,
+    data_list: list[dict[str, Any]],
+) -> int:
+    """
+    Bulk insert or update financial price data. Automatically creates or updates associated stock records.
+    Deduplicates entries based on (symbol, datetime_val) to prevent ON CONFLICT errors with duplicate rows.
+    """
+    if not data_list:
+        return 0
+
+    model = _get_financial_model_for_timeframe(timeframe)
+    session = get_db_session()
+    try:
+        # Deduplicate data by (symbol, datetime_val) - keep the last occurrence
+        seen = {}
+        deduplicated_data = []
+        for d in data_list:
+            symbol = _normalize_symbol(d["symbol"])
+            dt = d["datetime_val"]
+            key = (symbol, dt)
+            if key in seen:
+                # Replace the previous occurrence with newer data
+                deduplicated_data[seen[key]] = d
+            else:
+                seen[key] = len(deduplicated_data)
+                deduplicated_data.append(d)
+
+        # Collect unique symbols and their metadata
+        symbol_metadata = {}
+        for d in deduplicated_data:
+            symbol = _normalize_symbol(d["symbol"])
+            if symbol not in symbol_metadata:
+                symbol_metadata[symbol] = {
+                    "name": d.get("name"),
+                    "exchange": d.get("exchange"),
+                    "asset_class": d.get("asset_class"),
+                }
+
+        # Insert or update stocks
+        stocks = {}
+        for symbol, meta in symbol_metadata.items():
+            stock = insert_or_update_stock(
+                symbol=symbol,
+                name=meta["name"],
+                exchange=meta["exchange"],
+                asset_class=meta["asset_class"],
+            )
+            stocks[symbol] = stock
+
+        # Prepare rows for bulk insert
+        rows = []
+        for d in deduplicated_data:
+            symbol = _normalize_symbol(d["symbol"])
+            stock = stocks[symbol]
+            rows.append({
+                "asset_id": stock.id,
+                "ts": d["datetime_val"],
+                "open": d["open_price"],
+                "high": d["high_price"],
+                "low": d["low_price"],
+                "close": d["close_price"],
+                "volume": d["volume"],
+            })
+
+        if not rows:
+            return 0
+
+        # Perform bulk insert and ignore conflicts (do NOT update existing rows)
+        table = model.__table__
+        insert_stmt = pg_insert(table).values(rows)
+        # On conflict of (asset_id, ts) do nothing -> skip existing records
+        upsert_stmt = insert_stmt.on_conflict_do_nothing(index_elements=["asset_id", "ts"])
+        result = session.execute(upsert_stmt)
+        session.commit()
+
+        # Determine how many rows were actually inserted. rowcount may be -1/None
+        # in some DBAPI implementations, so fall back to attempted count.
+        try:
+            inserted_count = int(result.rowcount) if result is not None and result.rowcount is not None and result.rowcount >= 0 else len(rows)
+        except Exception:
+            inserted_count = len(rows)
+
+        # Clear cache for affected symbols
+        for symbol in stocks.keys():
+            clear_instrument_cache(symbol)
+
+        logger.debug(
+            "Bulk inserted %d financial prices for timeframe %s (attempted %d, deduplicated from %d)",
+            inserted_count,
+            _normalize_timeframe(timeframe),
+            len(rows),
+            len(data_list),
+        )
+        return inserted_count
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error bulk inserting financial prices (%s): %s", timeframe, exc)
+        raise
+    finally:
+        session.close()
+
+
 def get_financial_prices(
     symbol: str,
     timeframe: str = "1h",
@@ -314,12 +417,34 @@ def _derive_pattern_type(pattern_name: str) -> str:
     return pattern_name.split(" ", 1)[0].lower()
 
 
+def _dedupe_detected_pattern_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate rows by detected-pattern conflict key while keeping batch order stable."""
+    seen_indexes: dict[tuple[Any, ...], int] = {}
+    deduped_rows: list[dict[str, Any]] = []
+
+    for row in rows:
+        key = tuple(row.get(column) for column in DETECTED_PATTERN_DEDUPE_COLUMNS)
+        existing_index = seen_indexes.get(key)
+        if existing_index is None:
+            seen_indexes[key] = len(deduped_rows)
+            deduped_rows.append(row)
+        else:
+            # Last row wins for duplicate keys in the same upsert batch.
+            deduped_rows[existing_index] = row
+
+    return deduped_rows
+
+
 def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]]) -> int:
     if not rows:
         return 0
 
+    deduped_rows = _dedupe_detected_pattern_rows(rows)
+    if not deduped_rows:
+        return 0
+
     table = DetectedPattern.__table__
-    insert_stmt = pg_insert(table).values(rows)
+    insert_stmt = pg_insert(table).values(deduped_rows)
     upsert_stmt = insert_stmt.on_conflict_do_update(
         index_elements=list(DETECTED_PATTERN_DEDUPE_COLUMNS),
         set_={
@@ -337,7 +462,7 @@ def _upsert_detected_patterns_rows(session: Session, rows: list[dict[str, Any]])
         },
     )
     session.execute(upsert_stmt)
-    return len(rows)
+    return len(deduped_rows)
 
 
 def insert_detected_patterns(
@@ -405,10 +530,10 @@ def insert_detected_patterns(
                 }
             )
 
-        _upsert_detected_patterns_rows(session, rows)
+        upserted_count = _upsert_detected_patterns_rows(session, rows)
         session.commit()
-        logger.debug("Upserted %d detected patterns for %s", len(rows), instrument)
-        return len(rows)
+        logger.debug("Upserted %d detected patterns for %s", upserted_count, instrument)
+        return upserted_count
     except Exception as exc:
         session.rollback()
         logger.error("Error inserting detected patterns: %s", exc)
@@ -507,12 +632,104 @@ def insert_detected_patterns_from_kafka_payload(payload: dict[str, Any]) -> int:
             "post_trend": post_trend_payload,
         }
 
-        _upsert_detected_patterns_rows(session, [row])
+        upserted_count = _upsert_detected_patterns_rows(session, [row])
         session.commit()
-        logger.debug("Upserted 1 kafka detected patterns for %s (%s)", instrument, category)
-        return 1
+        logger.debug("Upserted %d kafka detected patterns for %s (%s)", upserted_count, instrument, category)
+        return upserted_count
     except Exception:
         session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def bulk_insert_detected_patterns_from_kafka_payloads(payloads: list[dict[str, Any]]) -> int:
+    """
+    Bulk insert detected patterns from Kafka payloads.
+    """
+    if not payloads:
+        return 0
+
+    session = get_db_session()
+    try:
+        rows: list[dict[str, Any]] = []
+        for payload in payloads:
+            instrument = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+            if not instrument:
+                logger.warning("Skipping pattern payload missing stock_ticker/instrument")
+                continue
+
+            category = str(payload.get("pattern_type") or payload.get("category") or "").strip().lower()
+            if not category:
+                logger.warning("Skipping pattern payload missing pattern_type/category for %s", instrument)
+                continue
+
+            result = payload.get("result")
+            if not isinstance(result, dict):
+                logger.debug("Pattern payload for %s has no valid result payload", instrument)
+                continue
+
+            pattern_name = str(result.get("pattern") or "").strip()
+            if not pattern_name:
+                logger.warning("Skipping pattern result without pattern name for %s", instrument)
+                continue
+
+            default_analysis_id = str(payload.get("analysis_id") or f"kafka-{category}-{uuid4().hex}")
+            root_context_score = payload.get("context_score") if isinstance(payload.get("context_score"), dict) else None
+
+            entry_category = str(result.get("category") or category).strip().lower() or category
+            entry_timeframe = _default_pattern_timeframe_for_category(entry_category)
+            signal_payload = result.get("signal") if isinstance(result.get("signal"), dict) else {}
+            context_score_payload = root_context_score
+            pre_trend_payload = result.get("pre_trend") if isinstance(result.get("pre_trend"), dict) else {}
+            post_trend_payload = result.get("post_trend") if isinstance(result.get("post_trend"), dict) else {}
+
+            confirmed = bool(result.get("confirmed", signal_payload.get("confirmed", True)))
+            confidence = float(result.get("confidence", signal_payload.get("confidence", 0.0)))
+            structure_detected = bool(signal_payload.get("structure_detected", confirmed))
+
+            window_start_raw = result.get("window_start", 0)
+            window_end_raw = result.get("window_end", window_start_raw if window_start_raw is not None else 0)
+
+            window_start = int(window_start_raw) if window_start_raw is not None else 0
+            window_end = int(window_end_raw) if window_end_raw is not None else window_start
+
+            row_analysis_id = str(result.get("analysis_id") or default_analysis_id)
+            detected_at = _parse_detected_at(
+                result.get("detected_at")
+                or result.get("timestamp")
+                or payload.get("detected_at")
+                or payload.get("timestamp")
+            )
+
+            rows.append({
+                "analysis_id": row_analysis_id,
+                "instrument": instrument,
+                "timeframe": entry_timeframe,
+                "detected_at": detected_at,
+                "pattern": pattern_name,
+                "category": entry_category,
+                "pattern_type": str(result.get("pattern_type") or category),
+                "window_start": window_start,
+                "window_end": window_end,
+                "confidence": confidence,
+                "confirmed": confirmed,
+                "structure_detected": structure_detected,
+                "signal": signal_payload,
+                "context_score": context_score_payload,
+                "pre_trend": pre_trend_payload,
+                "post_trend": post_trend_payload,
+            })
+
+        if rows:
+            upserted_count = _upsert_detected_patterns_rows(session, rows)
+            session.commit()
+            logger.debug("Bulk upserted %d kafka detected patterns", upserted_count)
+            return upserted_count
+        return 0
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error bulk inserting detected patterns: %s", exc)
         raise
     finally:
         session.close()

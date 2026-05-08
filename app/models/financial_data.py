@@ -1,6 +1,6 @@
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, Column, Float, ForeignKey, Index, TIMESTAMP, UniqueConstraint, func
+from sqlalchemy import Column, Float, ForeignKey, Index, Integer, TIMESTAMP, UniqueConstraint, func, BigInteger
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import declared_attr, relationship
 
@@ -47,5 +47,4 @@ class FinancialData1Y(_FinancialDataBase):
         UniqueConstraint("asset_id", "ts", name="uq_financial_1y_asset_id_ts"),
         Index("idx_financial_1y_asset_id_ts", "asset_id", "ts"),
     )
-
 
