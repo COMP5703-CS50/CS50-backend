@@ -170,6 +170,9 @@ class TechnicalContextScoreResponse(BaseModel):
     shortScore: float
     mediumScore: float
     longScore: float
+    shortTechnicalAnalysis: Optional[dict] = None
+    mediumTechnicalAnalysis: Optional[dict] = None
+    longTechnicalAnalysis: Optional[dict] = None
 
 
 class StockAnalysisResponse(BaseModel):

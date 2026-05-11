@@ -124,7 +124,10 @@ def _extract_context_score_fields(context_score: object) -> tuple[Optional[float
 
 
 def _get_category_context_score(ticker: str, category: str) -> float:
-    """Fetch the most recent context_score.score for a ticker+category from DB. Returns 0.0 if not found."""
+    """Fetch the most recent context_score.score for a ticker+category from DB.
+    Chart scores are on a 0-100 scale so the neutral default is 50.0.
+    Candlestick and harmonic scores are on a -1 to +1 scale so neutral default is 0.0.
+    """
     patterns = get_detected_patterns(category, ticker)
     if patterns:
         p = patterns[0]
@@ -134,7 +137,19 @@ def _get_category_context_score(ticker: str, category: str) -> float:
                 return float(raw)
             except (TypeError, ValueError):
                 pass
-    return 0.0
+    return 50.0 if category == "chart" else 0.0
+
+
+def _get_category_technical_analysis(ticker: str, category: str) -> Optional[dict]:
+    """Fetch the technical_analysis block from the most recent context_score for a ticker+category."""
+    patterns = get_detected_patterns(category, ticker)
+    if patterns:
+        p = patterns[0]
+        if p.context_score and isinstance(p.context_score, dict):
+            ta = p.context_score.get("technical_analysis")
+            if isinstance(ta, dict) and ta:
+                return ta
+    return None
 
 
 def _format_pattern_name(raw: str) -> str:
@@ -420,7 +435,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
     short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
     medium_ctx = _get_category_context_score(ticker_upper, "chart")
     long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
-    technical_context_score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
+    technical_context_score = round((short_ctx + (medium_ctx - 50.0) / 50.0 + long_ctx) / 3.0, 3)
 
     top = db_patterns[0]
     pre_label = (top.pre_trend or {}).get("label", "sideways")
@@ -471,13 +486,16 @@ def get_technical_context_score(ticker: str):
     short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
     medium_ctx = _get_category_context_score(ticker_upper, "chart")
     long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
-    score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
+    score = round((short_ctx + (medium_ctx - 50.0) / 50.0 + long_ctx) / 3.0, 3)
     return TechnicalContextScoreResponse(
         ticker=ticker_upper,
         technicalContextScore=score,
         shortScore=round(short_ctx, 3),
         mediumScore=round((medium_ctx - 50.0) / 50.0, 3),
         longScore=round(long_ctx, 3),
+        shortTechnicalAnalysis=_get_category_technical_analysis(ticker_upper, "candlestick"),
+        mediumTechnicalAnalysis=_get_category_technical_analysis(ticker_upper, "chart"),
+        longTechnicalAnalysis=_get_category_technical_analysis(ticker_upper, "harmonic"),
     )
 
 
