@@ -1,77 +1,130 @@
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-import requests
-from jose import JWTError, jwk, jwt
 from fastapi import HTTPException, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+
+from app.core.config import settings
+from app.models.user import User
+from app.services.database_service import get_db_session
 
 logger = logging.getLogger(__name__)
 
 _BEARER = HTTPBearer(auto_error=False)
+_pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-COGNITO_REGION = "ap-southeast-2"
-COGNITO_POOL_ID = "ap-southeast-2_2T8FIQjdI"
-COGNITO_CLIENT_ID = "5k854jhjc38pfao09p4rhghp5h"
-COGNITO_ISSUER = f"https://cognito-idp.{COGNITO_REGION}.amazonaws.com/{COGNITO_POOL_ID}"
-JWKS_URL = f"{COGNITO_ISSUER}/.well-known/jwks.json"
+FREE_ANALYSES_DEFAULT = 3
 
 
-@lru_cache(maxsize=1)
-def _get_jwks() -> dict:
+# ── Password helpers ──────────────────────────────────────────────────────────
+
+def hash_password(plain: str) -> str:
+    return _pwd_context.hash(plain)
+
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return _pwd_context.verify(plain, hashed)
+
+
+# ── JWT helpers ───────────────────────────────────────────────────────────────
+
+def _create_token(user: User) -> str:
+    expiry = datetime.now(timezone.utc) + timedelta(hours=settings.jwt_expiry_hours)
+    payload = {
+        "sub":   user.id,
+        "email": user.email,
+        "exp":   expiry,
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def _decode_token(token: str) -> dict[str, Any]:
     try:
-        resp = requests.get(JWKS_URL, timeout=10)
-        resp.raise_for_status()
-        return resp.json()
-    except Exception as exc:
-        logger.error("Failed to fetch JWKS: %s", exc)
-        return {"keys": []}
-
-
-def _find_key(kid: str) -> Optional[dict]:
-    jwks = _get_jwks()
-    for key in jwks.get("keys", []):
-        if key.get("kid") == kid:
-            return key
-    # Refresh once and retry
-    _get_jwks.cache_clear()
-    jwks = _get_jwks()
-    for key in jwks.get("keys", []):
-        if key.get("kid") == kid:
-            return key
-    return None
-
-
-def verify_cognito_token(token: str) -> dict[str, Any]:
-    try:
-        headers = jwt.get_unverified_headers(token)
-        kid = headers.get("kid")
-        if not kid:
-            raise HTTPException(status_code=401, detail="Malformed token")
-
-        key_data = _find_key(kid)
-        if key_data is None:
-            raise HTTPException(status_code=401, detail="Token key not found")
-
-        public_key = jwk.construct(key_data)
-        claims = jwt.decode(
-            token,
-            public_key,
-            algorithms=["RS256"],
-            audience=COGNITO_CLIENT_ID,
-            issuer=COGNITO_ISSUER,
-        )
-        return claims
+        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except JWTError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
+
+# ── FastAPI dependency ────────────────────────────────────────────────────────
 
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(_BEARER),
 ) -> dict[str, Any]:
     if credentials is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    return verify_cognito_token(credentials.credentials)
+    return _decode_token(credentials.credentials)
+
+
+# ── Register / Login ──────────────────────────────────────────────────────────
+
+def register_user(email: str, password: str) -> dict[str, Any]:
+    session = get_db_session()
+    try:
+        existing = session.query(User).filter(User.email == email.lower().strip()).first()
+        if existing:
+            raise HTTPException(status_code=409, detail="Email already registered")
+
+        if len(password) < 8:
+            raise HTTPException(status_code=422, detail="Password must be at least 8 characters")
+
+        user = User(
+            email=email.lower().strip(),
+            password_hash=hash_password(password),
+            subscription_type="basic",
+            credits_remaining=0,
+            free_analyses_remaining=FREE_ANALYSES_DEFAULT,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        logger.info("Registered new user: %s", user.email)
+
+        token = _create_token(user)
+        return {
+            "token":                   token,
+            "user_id":                 user.id,
+            "email":                   user.email,
+            "subscription_type":       user.subscription_type,
+            "credits_remaining":       user.credits_remaining,
+            "free_analyses_remaining": user.free_analyses_remaining,
+        }
+    except HTTPException:
+        session.rollback()
+        raise
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error registering user: %s", exc)
+        raise
+    finally:
+        session.close()
+
+
+def login_user(email: str, password: str) -> dict[str, Any]:
+    session = get_db_session()
+    try:
+        user = session.query(User).filter(User.email == email.lower().strip()).first()
+        if user is None or not verify_password(password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+
+        token = _create_token(user)
+        logger.info("User logged in: %s", user.email)
+        return {
+            "token":                   token,
+            "user_id":                 user.id,
+            "email":                   user.email,
+            "subscription_type":       user.subscription_type,
+            "credits_remaining":       user.credits_remaining,
+            "free_analyses_remaining": user.free_analyses_remaining,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Error logging in user: %s", exc)
+        raise
+    finally:
+        session.close()

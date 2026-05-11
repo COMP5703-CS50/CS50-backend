@@ -77,6 +77,10 @@ class Settings(BaseModel):
     # Pattern engine configuration
     cs50_engine_enabled: bool = _get_bool_env("CS50_ENGINE_ENABLED", True)
     cs50_engine_path: Optional[str] = getenv("CS50_ENGINE_PATH")
+    # Local auth configuration
+    jwt_secret: str = getenv("JWT_SECRET", "change-this-secret-in-production")
+    jwt_algorithm: str = "HS256"
+    jwt_expiry_hours: int = _get_int_env("JWT_EXPIRY_HOURS", 72)
     # Database configuration
     database_url: str = getenv(
         "DATABASE_URL",

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+import xml.etree.ElementTree as ET
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+import requests as http_requests
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from app.models.schemas import (
@@ -18,12 +20,19 @@ from app.models.schemas import (
     TechnicalContextScoreResponse,
 )
 from app.services.csv_export_service import build_pattern_signals_csv
-from app.services.cache_service import cache_candles, get_candles_from_cache
+from app.services.cache_service import cache_candles, get_candles_from_cache, get_stock_summary_from_cache
 from app.services.database_service import get_candles_from_db
 from app.services.asset_service import get_popular_stocks, get_stock_analysis, get_stock_directory, search_stocks, get_technical_context_score, increment_search_count
 from app.services.stock_summary_service import generate_stock_pattern_summaries
 from app.services.external_stock_analysis_service import external_stock_analysis_service
 from app.services.translation_service import translate_stock_analysis_response, translate_text
+from app.services.auth_service import get_current_user, register_user, login_user
+from app.services.user_profile_service import (
+    get_profile_info,
+    check_and_deduct_credit,
+    CREDIT_COST_ANALYSIS,
+    CREDIT_COST_SUMMARY,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -74,11 +83,14 @@ def _resolve_language_code(accept_language: str | None) -> str | None:
 
 
 @router.get("/me")
-def me() -> dict[str, Any]:
+def me(claims: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    user_id = claims.get("sub", "")
+    profile_info = get_profile_info(user_id)
     return {
-        "sub": "anonymous",
-        "email": None,
-        "name": "Guest",
+        "sub":   user_id,
+        "email": claims.get("email"),
+        "name":  claims.get("email", "").split("@")[0],
+        **profile_info,
     }
 
 
@@ -137,14 +149,15 @@ def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
     accept_language: str | None = Header(default="en", alias="Accept-Language"),
+    claims: dict[str, Any] = Depends(get_current_user),
 ) -> StockAnalysisResponse:
     """
     Frontend calls this with ?mode=short|medium|long
-    'short'  → candlestick patterns
-    'medium' → chart patterns
-    'long'   → harmonic patterns
+    Costs 1 credit (or 1 free analysis). Cache hits are free.
     """
+    user_id      = claims.get("sub", "")
     pattern_type = _MODE_PARAM_MAP.get(mode.lower(), ModeEnum.CANDLESTICK)
+
     result = get_stock_analysis(ticker, pattern_type)
     if result is None:
         raise HTTPException(
@@ -152,12 +165,19 @@ def stock_analysis(
             detail=f"No {pattern_type.value} patterns found for {ticker.upper()}",
         )
 
+    check_and_deduct_credit(
+        user_id=user_id,
+        ticker=ticker,
+        analysis_type="analysis",
+        credit_cost=CREDIT_COST_ANALYSIS,
+        cache_hit=False,
+    )
+
     language_code = _resolve_language_code(accept_language)
     if language_code and language_code not in {"en", "en-us", "en-gb"}:
         try:
             return translate_stock_analysis_response(result, language_code=language_code)
         except (ValueError, RuntimeError) as exc:
-            # Fail open so analysis remains available even if translation is unavailable.
             logger.warning("Analysis translation skipped for %s (%s): %s", ticker.upper(), language_code, exc)
     return result
 
@@ -212,6 +232,7 @@ def generate_stock_ai_summary(
         description="short | medium | long  (or candlestick | chart | harmonic)",
     ),
     accept_language: str | None = Header(default="en", alias="Accept-Language"),
+    claims: dict[str, Any] = Depends(get_current_user),
 ) -> StockSummaryResponse:
     mapped_mode = _MODE_PARAM_MAP.get(category.strip().lower())
     if mapped_mode is None:
@@ -220,7 +241,10 @@ def generate_stock_ai_summary(
             detail="category must be one of: short, medium, long, candlestick, chart, harmonic",
         )
 
+    user_id = claims.get("sub", "")
     normalized_ticker = ticker.strip().upper()
+
+    # Generate first — only charge if data actually exists
     try:
         summaries = generate_stock_pattern_summaries(
             symbol=normalized_ticker,
@@ -232,6 +256,15 @@ def generate_stock_ai_summary(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    cache_hit = get_stock_summary_from_cache(normalized_ticker, mapped_mode.value) is not None
+    check_and_deduct_credit(
+        user_id=user_id,
+        ticker=normalized_ticker,
+        analysis_type="summary",
+        credit_cost=CREDIT_COST_SUMMARY,
+        cache_hit=cache_hit,
+    )
 
     language_code = _resolve_language_code(accept_language)
     if language_code and language_code.lower() not in {"en", "en-us", "en-gb"}:
@@ -248,14 +281,94 @@ def generate_stock_ai_summary(
     )
 
 
-@router.post("/auth/login")
-def login(body: dict[str, Any] = {}) -> dict[str, Any]:
-    return {"detail": "Use Cognito Amplify SDK to authenticate"}
+@router.get("/news/market")
+def market_news() -> list[dict[str, Any]]:
+    """Return up to 5 recent market news items sourced from public RSS feeds (no API key needed)."""
+    feeds = [
+        "https://feeds.marketwatch.com/marketwatch/topstories/",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
+        "https://feeds.reuters.com/reuters/businessNews",
+    ]
+    articles: list[dict[str, Any]] = []
+    ns = {"media": "http://search.yahoo.com/mrss/"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; SafeguardBot/1.0)"}
+
+    for feed_url in feeds:
+        if len(articles) >= 5:
+            break
+        try:
+            resp = http_requests.get(feed_url, timeout=5, headers=headers)
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item"):
+                if len(articles) >= 5:
+                    break
+                title = (item.findtext("title") or "").strip()
+                url   = (item.findtext("link") or "").strip()
+                pub   = (item.findtext("pubDate") or "").strip()
+                desc  = (item.findtext("description") or "").strip()
+                source_el = item.find("source")
+                source = source_el.text.strip() if source_el is not None and source_el.text else feed_url.split("/")[2]
+                if title and url:
+                    articles.append({"title": title, "url": url, "source": source, "publishedAt": pub, "summary": desc[:180] if desc else ""})
+        except Exception as exc:
+            logger.warning("RSS feed %s failed: %s", feed_url, exc)
+            continue
+
+    return articles[:5]
 
 
 @router.post("/auth/register")
-def register(body: dict[str, Any] = {}) -> dict[str, Any]:
-    return {"detail": "Use Cognito Amplify SDK to register"}
+def register(body: dict[str, Any]) -> dict[str, Any]:
+    email    = body.get("email", "").strip()
+    password = body.get("password", "")
+    if not email or not password:
+        raise HTTPException(status_code=422, detail="email and password are required")
+    return register_user(email, password)
+
+
+@router.post("/auth/login")
+def login(body: dict[str, Any]) -> dict[str, Any]:
+    email    = body.get("email", "").strip()
+    password = body.get("password", "")
+    if not email or not password:
+        raise HTTPException(status_code=422, detail="email and password are required")
+    return login_user(email, password)
+
+
+@router.post("/admin/set-subscription")
+def admin_set_subscription(
+    body: dict[str, Any],
+    claims: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Dev/test: flip your own subscription type and top up credits."""
+    from app.models.user import User
+    from app.services.database_service import get_db_session
+
+    user_id           = claims.get("sub", "")
+    subscription_type = body.get("subscription_type", "pro")
+    credits_to_add    = int(body.get("credits", 0))
+
+    if subscription_type not in {"pro", "basic"}:
+        raise HTTPException(status_code=422, detail="subscription_type must be 'pro' or 'basic'")
+
+    session = get_db_session()
+    try:
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        user.subscription_type = subscription_type
+        if credits_to_add > 0:
+            user.credits_remaining += credits_to_add
+        session.commit()
+        return {
+            "user_id":                 user.id,
+            "subscription_type":       user.subscription_type,
+            "credits_remaining":       user.credits_remaining,
+            "free_analyses_remaining": user.free_analyses_remaining,
+        }
+    finally:
+        session.close()
 
 
 @router.post("/stocks/run-analysis-external-stock")

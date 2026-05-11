@@ -172,7 +172,7 @@ def _static_popular(ticker: str) -> PopularStockItem:
 
 
 def increment_search_count(ticker: str) -> None:
-    """Increment search_count for a ticker in the assets table. Upserts the asset row if missing."""
+    """Increment search_count for a ticker only if it already exists in the assets table."""
     ticker_upper = ticker.strip().upper()
     session = get_db_session()
     try:
@@ -182,16 +182,9 @@ def increment_search_count(ticker: str) -> None:
         if asset is not None:
             asset.search_count = (asset.search_count or 0) + 1
             session.commit()
-        else:
-            # Asset not yet in DB — insert it with search_count=1
-            new_asset = Asset(
-                symbol=ticker_upper,
-                name=_get_company_name(ticker_upper),
-                exchange=_KNOWN_STOCKS.get(ticker_upper, (None, "UNKNOWN"))[1],
-                search_count=1,
-            )
-            session.add(new_asset)
-            session.commit()
+        # If asset doesn't exist yet, do nothing — inserting here would cause
+        # external_stock_analysis_service to think the stock is already supported
+        # and skip the Kafka analysis trigger.
     except Exception as exc:
         logger.warning("increment_search_count failed for %s: %s", ticker_upper, exc)
         session.rollback()
@@ -420,7 +413,7 @@ def get_stock_analysis(ticker: str, pattern_type: ModeEnum) -> Optional[StockAna
     short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
     medium_ctx = _get_category_context_score(ticker_upper, "chart")
     long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
-    technical_context_score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
+    technical_context_score = round((short_ctx + medium_ctx + long_ctx) / 3.0, 3)
 
     top = db_patterns[0]
     pre_label = (top.pre_trend or {}).get("label", "sideways")
@@ -471,12 +464,12 @@ def get_technical_context_score(ticker: str):
     short_ctx  = _get_category_context_score(ticker_upper, "candlestick")
     medium_ctx = _get_category_context_score(ticker_upper, "chart")
     long_ctx   = _get_category_context_score(ticker_upper, "harmonic")
-    score = round((long_ctx + (medium_ctx - 50.0) / 50.0 + short_ctx) / 3.0, 3)
+    score = round((short_ctx + medium_ctx + long_ctx) / 3.0, 3)
     return TechnicalContextScoreResponse(
         ticker=ticker_upper,
         technicalContextScore=score,
         shortScore=round(short_ctx, 3),
-        mediumScore=round((medium_ctx - 50.0) / 50.0, 3),
+        mediumScore=round(medium_ctx, 3),
         longScore=round(long_ctx, 3),
     )
 
