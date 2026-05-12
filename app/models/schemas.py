@@ -193,3 +193,209 @@ class StockSummaryResponse(BaseModel):
     summary: str
 
 
+class FundamentalsKeyStats(BaseModel):
+    symbol: Optional[str] = None
+    longName: Optional[str] = None
+    sector: Optional[str] = None
+    industry: Optional[str] = None
+    marketCap: Optional[float] = None
+    enterpriseValue: Optional[float] = None
+    trailingPE: Optional[float] = None
+    forwardPE: Optional[float] = None
+    pegRatio: Optional[float] = None
+    priceToBook: Optional[float] = None
+    priceToSales: Optional[float] = None
+    trailingEps: Optional[float] = None
+    forwardEps: Optional[float] = None
+    beta: Optional[float] = None
+    profitMargins: Optional[float] = None
+    grossMargins: Optional[float] = None
+    operatingMargins: Optional[float] = None
+    ebitdaMargins: Optional[float] = None
+    returnOnEquity: Optional[float] = None
+    returnOnAssets: Optional[float] = None
+    debtToEquity: Optional[float] = None
+    currentRatio: Optional[float] = None
+    quickRatio: Optional[float] = None
+    totalCash: Optional[float] = None
+    totalDebt: Optional[float] = None
+    totalRevenue: Optional[float] = None
+    revenueGrowth: Optional[float] = None
+    earningsGrowth: Optional[float] = None
+    dividendYield: Optional[float] = None
+    payoutRatio: Optional[float] = None
+    fiftyTwoWeekHigh: Optional[float] = None
+    fiftyTwoWeekLow: Optional[float] = None
+    currentPrice: Optional[float] = None
+
+
+class FundamentalsPriceTargets(BaseModel):
+    targetMean: Optional[float] = None
+    targetMedian: Optional[float] = None
+    targetHigh: Optional[float] = None
+    targetLow: Optional[float] = None
+    numAnalysts: Optional[int] = None
+    recommendationKey: Optional[str] = None
+    recommendationMean: Optional[float] = None
+
+
+class FundamentalsResponse(BaseModel):
+    symbol: str
+    key_stats: FundamentalsKeyStats
+    price_targets: FundamentalsPriceTargets
+    income_annual: Optional[Dict[str, Any]] = None
+    income_quarterly: Optional[Dict[str, Any]] = None
+    balance_annual: Optional[Dict[str, Any]] = None
+    balance_quarterly: Optional[Dict[str, Any]] = None
+    cashflow_annual: Optional[Dict[str, Any]] = None
+    cashflow_quarterly: Optional[Dict[str, Any]] = None
+    earnings_history: Optional[Dict[str, Any]] = None
+    earnings_estimate: Optional[Dict[str, Any]] = None
+    revenue_estimate: Optional[Dict[str, Any]] = None
+    eps_trend: Optional[Dict[str, Any]] = None
+    eps_revisions: Optional[Dict[str, Any]] = None
+    growth_estimates: Optional[Dict[str, Any]] = None
+    earnings_dates: Optional[Dict[str, Any]] = None
+    next_earnings_date: Optional[str] = None
+    recommendations: Optional[Dict[str, Any]] = None
+    recommendations_summary: Optional[Dict[str, Any]] = None
+    upgrades_downgrades: Optional[Dict[str, Any]] = None
+
+
+class CalendarNextEarnings(BaseModel):
+    earningsTimestamp: Optional[str] = None
+    earningsTimestampStart: Optional[str] = None
+    earningsTimestampEnd: Optional[str] = None
+    earningsCallTimestamp: Optional[str] = None
+
+
+class CalendarDividendInfo(BaseModel):
+    dividendRate: Optional[float] = None
+    dividendYield: Optional[float] = None
+    trailingAnnualDividendRate: Optional[float] = None
+    trailingAnnualDividendYield: Optional[float] = None
+    fiveYearAvgDividendYield: Optional[float] = None
+    payoutRatio: Optional[float] = None
+    exDividendDate: Optional[str] = None
+    lastDividendDate: Optional[str] = None
+    lastDividendValue: Optional[float] = None
+    lastSplitDate: Optional[str] = None
+    lastSplitFactor: Optional[float] = None
+
+
+class NewsProvider(BaseModel):
+    displayName: Optional[str] = None
+    url: Optional[str] = None
+    sourceId: Optional[str] = None
+
+
+class NewsUrl(BaseModel):
+    url: Optional[str] = None
+    site: Optional[str] = None
+    region: Optional[str] = None
+    lang: Optional[str] = None
+
+
+class NewsResolution(BaseModel):
+    url: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    tag: Optional[str] = None
+
+
+class NewsThumbnail(BaseModel):
+    originalUrl: Optional[str] = None
+    originalWidth: Optional[int] = None
+    originalHeight: Optional[int] = None
+    caption: Optional[str] = None
+    resolutions: Optional[List[NewsResolution]] = None
+
+
+class NewsMetadata(BaseModel):
+    editorsPick: Optional[bool] = None
+
+
+class NewsFinance(BaseModel):
+    premiumFinance: Optional[Dict[str, Any]] = None
+
+
+class NewsContent(BaseModel):
+    id: Optional[str] = None
+    contentType: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    summary: Optional[str] = None
+    pubDate: Optional[str] = None
+    displayTime: Optional[str] = None
+    isHosted: Optional[bool] = None
+    bypassModal: Optional[bool] = None
+    previewUrl: Optional[str] = None
+    thumbnail: Optional[NewsThumbnail] = None
+    provider: Optional[NewsProvider] = None
+    canonicalUrl: Optional[NewsUrl] = None
+    clickThroughUrl: Optional[NewsUrl] = None
+    metadata: Optional[NewsMetadata] = None
+    finance: Optional[NewsFinance] = None
+    storyline: Optional[str] = None
+
+
+class NewsArticle(BaseModel):
+    id: Optional[str] = None
+    content: Optional[NewsContent] = None
+
+
+class NewsResponse(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    articles: List[NewsArticle] = Field(default_factory=list)
+    total_count: int = 0
+
+
+class CalendarEventsResponse(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    calendar: Optional[Dict[str, Any]] = None
+    earnings_dates: Optional[Dict[str, Any]] = None
+    next_earnings: CalendarNextEarnings
+    dividends: Optional[Dict[str, Any]] = None
+    splits: Optional[Dict[str, Any]] = None
+    capital_gains: Optional[Dict[str, Any]] = None
+    actions: Optional[Dict[str, Any]] = None
+    dividend_info: CalendarDividendInfo
+
+
+class SocialSentimentTicker(BaseModel):
+    ticker: Optional[str] = None
+    name: Optional[str] = None
+    mentions: Optional[int] = None
+    mentions_24h_ago: Optional[int] = None
+    upvotes: Optional[int] = None
+    rank: Optional[int] = None
+    rank_24h_ago: Optional[int] = None
+    sentiment: Optional[str] = None
+    sentiment_score: Optional[float] = None
+
+
+class SocialSentimentResponse(BaseModel):
+    symbol: Optional[str] = None
+    filter_type: Optional[str] = None
+    page: int = 1
+    data: List[SocialSentimentTicker] = Field(default_factory=list)
+    total_count: int = 0
+    summary: Optional[Dict[str, Any]] = None
+
+
+class SocialSentimentDetailsResponse(BaseModel):
+    ticker: Optional[str] = None
+    name: Optional[str] = None
+    mentions: Optional[int] = None
+    mentions_24h_ago: Optional[int] = None
+    upvotes: Optional[int] = None
+    rank: Optional[int] = None
+    rank_24h_ago: Optional[int] = None
+    sentiment: Optional[str] = None
+    sentiment_score: Optional[float] = None
+    subreddits: Optional[List[str]] = Field(default_factory=list)
+    last_updated: Optional[str] = None
+
+
