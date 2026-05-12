@@ -170,6 +170,9 @@ class TechnicalContextScoreResponse(BaseModel):
     shortScore: float
     mediumScore: float
     longScore: float
+    shortTechnicalAnalysis: Optional[dict] = None
+    mediumTechnicalAnalysis: Optional[dict] = None
+    longTechnicalAnalysis: Optional[dict] = None
 
 
 class StockAnalysisResponse(BaseModel):
@@ -187,9 +190,8 @@ class StockAnalysisResponse(BaseModel):
     longScore: float = 0.0
 
 
-class StockSummaryResponse(BaseModel):
-    ticker: str
-    category: ModeEnum
+class PatternSummaryItem(BaseModel):
+    pattern_name: str
     summary: str
 
 
@@ -399,3 +401,7 @@ class SocialSentimentDetailsResponse(BaseModel):
     last_updated: Optional[str] = None
 
 
+class StockSummaryResponse(BaseModel):
+    ticker: str
+    category: ModeEnum
+    summaries: List[PatternSummaryItem]

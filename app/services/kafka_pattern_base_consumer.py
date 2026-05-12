@@ -7,22 +7,34 @@ from confluent_kafka import Consumer, KafkaError
 
 from app.core.config import settings
 from app.services.cache_service import clear_instrument_cache
-from app.services.database_service import insert_detected_patterns_from_kafka_payload
+from app.services.database_service import (
+    insert_detected_patterns_from_kafka_payload,
+    bulk_insert_detected_patterns_from_kafka_payloads,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class BasePatternConsumer:
-    def __init__(self, topic: str, group_id: str, pattern_type: str):
+    def __init__(self, topic: str, group_id: str, pattern_type: str, batch_size: int = 5):
         self.topic = topic
         self.group_id = group_id
         self.pattern_type = pattern_type
+        self.batch_size = batch_size
         self.consumer: Optional[Consumer] = None
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.last_error: Optional[str] = None
         self.messages_processed = 0
         self.messages_failed = 0
+
+        logger.info(
+            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s",
+            self.pattern_type,
+            self.topic,
+            self.group_id,
+            self.batch_size,
+        )
 
     def _create_consumer(self) -> Consumer:
         conf = {
@@ -35,23 +47,16 @@ class BasePatternConsumer:
         }
         return Consumer(conf)
 
-    def _process_message(self, msg_value: str) -> bool:
+    def _process_message(self, msg_value: str) -> Optional[dict]:
         try:
             payload = json.loads(msg_value)
             if not isinstance(payload, dict):
                 logger.warning("[%s] Expected JSON object payload", self.pattern_type)
-                return False
+                return None
 
             # Default category/type from consumer if producer does not send it.
             payload.setdefault("pattern_type", self.pattern_type)
-            inserted = insert_detected_patterns_from_kafka_payload(payload)
-            if inserted <= 0:
-                return False
-
-            symbol = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
-            if symbol:
-                clear_instrument_cache(symbol)
-            return True
+            return payload
         except json.JSONDecodeError as exc:
             logger.error(
                 "[%s] Failed to parse JSON payload_preview=%s error=%s",
@@ -59,16 +64,17 @@ class BasePatternConsumer:
                 msg_value[:500] if msg_value else "<empty>",
                 exc,
             )
-            return False
+            return None
         except Exception as exc:
             logger.exception("[%s] Unexpected error processing message: %s", self.pattern_type, exc)
-            return False
+            return None
 
     def _consume_loop(self) -> None:
         if self.consumer is None:
             logger.error("[%s] Consumer not initialized", self.pattern_type)
             return
 
+        batch = []
         try:
             self.consumer.subscribe([self.topic])
             logger.info("[%s] Subscribed to topic=%s", self.pattern_type, self.topic)
@@ -97,15 +103,43 @@ class BasePatternConsumer:
                     self.messages_failed += 1
                     continue
 
-                if self._process_message(msg_value):
+                parsed_payload = self._process_message(msg_value)
+                if parsed_payload:
+                    batch.append(parsed_payload)
                     self.messages_processed += 1
+                    if len(batch) >= self.batch_size:
+                        try:
+                            inserted = bulk_insert_detected_patterns_from_kafka_payloads(batch)
+                            # Clear cache for all affected symbols in batch
+                            for payload in batch:
+                                symbol = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+                                if symbol:
+                                    clear_instrument_cache(symbol)
+                            batch.clear()
+                        except Exception as exc:
+                            logger.error("[%s] Failed to bulk insert batch: %s", self.pattern_type, exc)
+                            self.messages_failed += len(batch)
+                            batch.clear()
                 else:
                     self.messages_failed += 1
+
         except Exception as exc:
             error_msg = f"Error in consumption loop: {exc}"
             logger.exception("[%s] %s", self.pattern_type, error_msg)
             self.last_error = error_msg
         finally:
+            # Process remaining batch
+            if batch:
+                try:
+                    inserted = bulk_insert_detected_patterns_from_kafka_payloads(batch)
+                    # Clear cache for all affected symbols in batch
+                    for payload in batch:
+                        symbol = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+                        if symbol:
+                            clear_instrument_cache(symbol)
+                except Exception as exc:
+                    logger.error("[%s] Failed to bulk insert remaining batch: %s", self.pattern_type, exc)
+                    self.messages_failed += len(batch)
             if self.consumer:
                 self.consumer.close()
 

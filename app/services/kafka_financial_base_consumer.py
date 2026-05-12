@@ -8,16 +8,17 @@ from confluent_kafka import Consumer, KafkaError
 
 from app.core.config import settings
 from app.services.cache_service import clear_instrument_cache
-from app.services.database_service import insert_financial_price
+from app.services.database_service import bulk_insert_financial_prices
 
 logger = logging.getLogger(__name__)
 
 
 class BaseFinancialPriceConsumer:
-    def __init__(self, topic: str, group_id: str, timeframe: str):
+    def __init__(self, topic: str, group_id: str, timeframe: str, batch_size: int = 50):
         self.topic = topic
         self.group_id = group_id
         self.timeframe = timeframe
+        self.batch_size = batch_size
         self.consumer: Optional[Consumer] = None
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -26,10 +27,11 @@ class BaseFinancialPriceConsumer:
         self.messages_failed = 0
 
         logger.info(
-            "Initialized %s consumer for topic=%s group_id=%s",
+            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s",
             self.timeframe,
             self.topic,
             self.group_id,
+            self.batch_size,
         )
 
     def _message_metadata(self, msg) -> str:
@@ -66,7 +68,7 @@ class BaseFinancialPriceConsumer:
         )
         return Consumer(conf)
 
-    def _process_message(self, msg_value: str) -> bool:
+    def _process_message(self, msg_value: str) -> Optional[dict]:
         try:
             data = json.loads(msg_value)
             if "timestamp" not in data and "datetime" in data:
@@ -81,11 +83,11 @@ class BaseFinancialPriceConsumer:
                     missing_fields,
                     sorted(data.keys()),
                 )
-                return False
+                return None
 
             if "timestamp" not in data:
                 logger.warning("[%s] Message missing timestamp field", self.timeframe)
-                return False
+                return None
 
             try:
                 timestamp = datetime.fromisoformat(str(data["timestamp"]).replace("Z", "+00:00"))
@@ -97,7 +99,7 @@ class BaseFinancialPriceConsumer:
                     data.get("timestamp"),
                     exc,
                 )
-                return False
+                return None
 
             stock_name = data.get("name")
             if stock_name is not None:
@@ -117,21 +119,18 @@ class BaseFinancialPriceConsumer:
             low_price = float(data["low"])
             close_price = float(data["close"])
 
-            insert_financial_price(
-                timeframe=self.timeframe,
-                symbol=symbol,
-                datetime_val=timestamp,
-                open_price=open_price,
-                high_price=high_price,
-                low_price=low_price,
-                close_price=close_price,
-                volume=int(data["volume"]),
-                name=stock_name,
-                exchange=stock_exchange,
-                asset_class=asset_class,
-            )
-            clear_instrument_cache(symbol)
-            return True
+            return {
+                "symbol": symbol,
+                "datetime_val": timestamp,
+                "open_price": open_price,
+                "high_price": high_price,
+                "low_price": low_price,
+                "close_price": close_price,
+                "volume": int(data["volume"]),
+                "name": stock_name,
+                "exchange": stock_exchange,
+                "asset_class": asset_class,
+            }
 
         except json.JSONDecodeError as exc:
             logger.error(
@@ -140,19 +139,20 @@ class BaseFinancialPriceConsumer:
                 msg_value[:500] if msg_value else "<empty>",
                 exc,
             )
-            return False
+            return None
         except (ValueError, TypeError) as exc:
             logger.error("[%s] Invalid data in message error=%s", self.timeframe, exc)
-            return False
+            return None
         except Exception as exc:
             logger.exception("[%s] Unexpected error processing message: %s", self.timeframe, exc)
-            return False
+            return None
 
     def _consume_loop(self) -> None:
         if self.consumer is None:
             logger.error("[%s] Consumer not initialized", self.timeframe)
             return
 
+        batch = []
         try:
             self.consumer.subscribe([self.topic])
             logger.info("[%s] Subscribed to topic=%s", self.timeframe, self.topic)
@@ -181,8 +181,18 @@ class BaseFinancialPriceConsumer:
                     self.messages_failed += 1
                     continue
 
-                if self._process_message(msg_value):
+                parsed_data = self._process_message(msg_value)
+                if parsed_data:
+                    batch.append(parsed_data)
                     self.messages_processed += 1
+                    if len(batch) >= self.batch_size:
+                        try:
+                            bulk_insert_financial_prices(self.timeframe, batch)
+                            batch.clear()
+                        except Exception as exc:
+                            logger.error("[%s] Failed to bulk insert batch: %s", self.timeframe, exc)
+                            self.messages_failed += len(batch)
+                            batch.clear()
                 else:
                     self.messages_failed += 1
 
@@ -191,6 +201,13 @@ class BaseFinancialPriceConsumer:
             logger.exception("[%s] %s", self.timeframe, error_msg)
             self.last_error = error_msg
         finally:
+            # Process remaining batch
+            if batch:
+                try:
+                    bulk_insert_financial_prices(self.timeframe, batch)
+                except Exception as exc:
+                    logger.error("[%s] Failed to bulk insert remaining batch: %s", self.timeframe, exc)
+                    self.messages_failed += len(batch)
             if self.consumer:
                 self.consumer.close()
 

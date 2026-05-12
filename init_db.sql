@@ -7,10 +7,22 @@ CREATE TABLE IF NOT EXISTS public.assets (
     name TEXT NULL,
     exchange TEXT NULL,
     asset_class TEXT NULL,
+    search_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id)
 );
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'assets' AND column_name = 'search_count'
+    ) THEN
+        ALTER TABLE public.assets ADD COLUMN search_count INTEGER NOT NULL DEFAULT 0;
+    END IF;
+END;
+$$;
 
 CREATE TABLE IF NOT EXISTS public.financial_1h (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -20,7 +32,7 @@ CREATE TABLE IF NOT EXISTS public.financial_1h (
     high DOUBLE PRECISION NOT NULL,
     low DOUBLE PRECISION NOT NULL,
     close DOUBLE PRECISION NOT NULL,
-    volume INTEGER NOT NULL,
+    volume BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id, ts),
     UNIQUE (asset_id, ts)
@@ -38,7 +50,7 @@ CREATE TABLE IF NOT EXISTS public.financial_1m (
     high DOUBLE PRECISION NOT NULL,
     low DOUBLE PRECISION NOT NULL,
     close DOUBLE PRECISION NOT NULL,
-    volume INTEGER NOT NULL,
+    volume BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id, ts),
     UNIQUE (asset_id, ts)
@@ -56,7 +68,7 @@ CREATE TABLE IF NOT EXISTS public.financial_1y (
     high DOUBLE PRECISION NOT NULL,
     low DOUBLE PRECISION NOT NULL,
     close DOUBLE PRECISION NOT NULL,
-    volume INTEGER NOT NULL,
+    volume BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id, ts),
     UNIQUE (asset_id, ts)
