@@ -48,6 +48,28 @@ def get_or_create_profile(cognito_sub: str) -> UserProfile:
         session.close()
 
 
+DEFAULT_PRO_CREDITS = 10
+
+
+def set_subscription(cognito_sub: str, subscription_type: str) -> None:
+    """Update subscription_type for a user. Pro gets DEFAULT_PRO_CREDITS, basic gets 0."""
+    session: Session = get_db_session()
+    try:
+        profile = session.get(UserProfile, cognito_sub)
+        if profile is None:
+            profile = UserProfile(cognito_sub=cognito_sub)
+            session.add(profile)
+        profile.subscription_type = subscription_type
+        profile.credits_remaining = DEFAULT_PRO_CREDITS if subscription_type == "pro" else 0
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error in set_subscription for %s: %s", cognito_sub, exc)
+        raise
+    finally:
+        session.close()
+
+
 def get_profile_info(cognito_sub: str) -> dict[str, Any]:
     """Return credit/subscription info for the /me endpoint."""
     profile = get_or_create_profile(cognito_sub)
@@ -88,18 +110,6 @@ def check_and_deduct_credit(
                 free_analyses_remaining=FREE_ANALYSES_PER_MONTH,
             )
             session.add(profile)
-
-        if profile.subscription_type != "pro":
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "error": "pro_required",
-                    "message": (
-                        "This feature requires a Safeguard Pro subscription. "
-                        "Upgrade to Pro to access Technical Analysis and AI Commentary."
-                    ),
-                },
-            )
 
         if cache_hit:
             deducted_from = "cache"
