@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from app.api.routes import router as api_router
 from app.api.frontend_routes import router as frontend_router
+from app.api.stock_external_routes import router as external_router
 from app.core.config import settings
 
 
@@ -75,6 +76,7 @@ app.add_middleware(
 
 app.include_router(api_router, prefix=settings.api_prefix)
 app.include_router(frontend_router, prefix="/api")
+app.include_router(external_router, prefix="/api")
 
 
 @app.get("/", include_in_schema=False)
