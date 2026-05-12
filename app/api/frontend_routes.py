@@ -29,6 +29,7 @@ from app.services.translation_service import translate_stock_analysis_response, 
 from app.services.auth_service import get_current_user, register_user, login_user
 from app.services.user_profile_service import (
     get_profile_info,
+    set_subscription,
     check_and_deduct_credit,
     CREDIT_COST_ANALYSIS,
     CREDIT_COST_SUMMARY,
@@ -83,8 +84,16 @@ def _resolve_language_code(accept_language: str | None) -> str | None:
 
 
 @router.get("/me")
-def me(claims: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def me(
+    subscription: str | None = Query(default=None, description="pro | basic"),
+    claims: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
     user_id = claims.get("sub", "")
+    if subscription is not None:
+        sub_lower = subscription.strip().lower()
+        if sub_lower not in {"pro", "basic"}:
+            raise HTTPException(status_code=422, detail="subscription must be 'pro' or 'basic'")
+        set_subscription(user_id, sub_lower)
     profile_info = get_profile_info(user_id)
     return {
         "sub":   user_id,
@@ -281,40 +290,67 @@ def generate_stock_ai_summary(
     )
 
 
+def _parse_rss_articles(feed_url: str, limit: int, headers: dict) -> list[dict[str, Any]]:
+    articles: list[dict[str, Any]] = []
+    try:
+        resp = http_requests.get(feed_url, timeout=5, headers=headers)
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+        for item in root.findall(".//item"):
+            if len(articles) >= limit:
+                break
+            title = (item.findtext("title") or "").strip()
+            url   = (item.findtext("link") or "").strip()
+            pub   = (item.findtext("pubDate") or "").strip()
+            desc  = (item.findtext("description") or "").strip()
+            source_el = item.find("source")
+            source = source_el.text.strip() if source_el is not None and source_el.text else feed_url.split("/")[2]
+            if title and url:
+                articles.append({"title": title, "url": url, "source": source, "publishedAt": pub, "summary": desc[:180] if desc else ""})
+    except Exception as exc:
+        logger.warning("RSS feed %s failed: %s", feed_url, exc)
+    return articles
+
+
 @router.get("/news/market")
-def market_news() -> list[dict[str, Any]]:
-    """Return up to 5 recent market news items sourced from public RSS feeds (no API key needed)."""
-    feeds = [
+def market_news(
+    ticker: str | None = Query(default=None, description="Stock ticker for stock-specific news (e.g. AAPL). Omit for general market news."),
+) -> list[dict[str, Any]]:
+    """Return up to 5 recent news items. If ticker is provided, returns stock-specific news; otherwise returns general market news."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; SafeguardBot/1.0)"}
+
+    if ticker:
+        ticker_upper = ticker.strip().upper()
+        yahoo_feed = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker_upper}&region=US&lang=en-US"
+        articles = _parse_rss_articles(yahoo_feed, limit=5, headers=headers)
+        if articles:
+            return articles
+        general_feeds = [
+            "https://feeds.marketwatch.com/marketwatch/topstories/",
+            "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
+            "https://feeds.reuters.com/reuters/businessNews",
+        ]
+        filtered: list[dict[str, Any]] = []
+        for feed_url in general_feeds:
+            if len(filtered) >= 5:
+                break
+            for article in _parse_rss_articles(feed_url, limit=20, headers=headers):
+                if ticker_upper.lower() in article["title"].lower() or ticker_upper.lower() in article["summary"].lower():
+                    filtered.append(article)
+                    if len(filtered) >= 5:
+                        break
+        return filtered[:5]
+
+    general_feeds = [
         "https://feeds.marketwatch.com/marketwatch/topstories/",
         "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
         "https://feeds.reuters.com/reuters/businessNews",
     ]
     articles: list[dict[str, Any]] = []
-    ns = {"media": "http://search.yahoo.com/mrss/"}
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; SafeguardBot/1.0)"}
-
-    for feed_url in feeds:
+    for feed_url in general_feeds:
         if len(articles) >= 5:
             break
-        try:
-            resp = http_requests.get(feed_url, timeout=5, headers=headers)
-            resp.raise_for_status()
-            root = ET.fromstring(resp.content)
-            for item in root.findall(".//item"):
-                if len(articles) >= 5:
-                    break
-                title = (item.findtext("title") or "").strip()
-                url   = (item.findtext("link") or "").strip()
-                pub   = (item.findtext("pubDate") or "").strip()
-                desc  = (item.findtext("description") or "").strip()
-                source_el = item.find("source")
-                source = source_el.text.strip() if source_el is not None and source_el.text else feed_url.split("/")[2]
-                if title and url:
-                    articles.append({"title": title, "url": url, "source": source, "publishedAt": pub, "summary": desc[:180] if desc else ""})
-        except Exception as exc:
-            logger.warning("RSS feed %s failed: %s", feed_url, exc)
-            continue
-
+        articles.extend(_parse_rss_articles(feed_url, limit=5 - len(articles), headers=headers))
     return articles[:5]
 
 

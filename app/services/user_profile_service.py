@@ -17,6 +17,29 @@ CREDIT_COST_SUMMARY  = 2
 FREE_ANALYSES_PER_MONTH = 3
 
 
+DEFAULT_PRO_CREDITS = 10
+
+
+def set_subscription(user_id: str, subscription_type: str) -> None:
+    """Update subscription_type for a user. Pro gets DEFAULT_PRO_CREDITS, basic gets 0."""
+    session: Session = get_db_session()
+    try:
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        user.subscription_type = subscription_type
+        user.credits_remaining = DEFAULT_PRO_CREDITS if subscription_type == "pro" else 0
+        session.commit()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        session.rollback()
+        logger.error("Error in set_subscription for %s: %s", user_id, exc)
+        raise
+    finally:
+        session.close()
+
+
 def get_profile_info(user_id: str) -> dict[str, Any]:
     session: Session = get_db_session()
     try:
@@ -44,18 +67,6 @@ def check_and_deduct_credit(
         user = session.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
-
-        if user.subscription_type != "pro":
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "error": "pro_required",
-                    "message": (
-                        "This feature requires a Safeguard Pro subscription. "
-                        "Upgrade to Pro to access Technical Analysis and AI Commentary."
-                    ),
-                },
-            )
 
         if cache_hit:
             deducted_from = "cache"
