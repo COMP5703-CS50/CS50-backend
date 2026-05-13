@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from app.core.config import settings
-from app.services.database_service import search_stock
+from app.services.database_service import search_stock, get_db_session
 from app.services.kafka_producer_service import kafka_producer
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,36 @@ class ExternalStockAnalysisService:
         return True
 
     @staticmethod
+    def mark_as_external(ticker: str) -> None:
+        """Insert or update the asset row to flag it as externally triggered."""
+        from app.models.asset import Asset
+        session = get_db_session()
+        try:
+            asset = session.query(Asset).filter(Asset.symbol == ticker).first()
+            if asset is None:
+                asset = Asset(symbol=ticker, is_external=True)
+                session.add(asset)
+            else:
+                asset.is_external = True
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            logger.error("Failed to mark %s as external: %s", ticker, exc)
+        finally:
+            session.close()
+
+    @staticmethod
+    def is_external_stock(ticker: str) -> bool:
+        """Return True if the stock is marked as externally triggered in the DB."""
+        from app.models.asset import Asset
+        session = get_db_session()
+        try:
+            asset = session.query(Asset).filter(Asset.symbol == ticker).first()
+            return asset is not None and asset.is_external is True
+        finally:
+            session.close()
+
+    @staticmethod
     def trigger_analysis(ticker: str) -> dict:
         normalized_ticker = ExternalStockAnalysisService.validate_ticker(ticker)
 
@@ -63,8 +93,9 @@ class ExternalStockAnalysisService:
             }
 
         ExternalStockAnalysisService.publish_to_kafka(normalized_ticker)
+        ExternalStockAnalysisService.mark_as_external(normalized_ticker)
 
-        logger.info("Stock %s published for analysis", normalized_ticker)
+        logger.info("Stock %s published for analysis and marked as external", normalized_ticker)
         return {
             "status": "published",
             "message": f"Stock {normalized_ticker} analysis started",

@@ -158,16 +158,14 @@ def stock_analysis(
     ticker: str,
     mode: str = Query("short", description="short | medium | long  (or candlestick | chart | harmonic)"),
     accept_language: str | None = Header(default="en", alias="Accept-Language"),
-    claims: dict[str, Any] = Depends(get_current_user),
 ) -> StockAnalysisResponse:
     """
     Frontend calls this with ?mode=short|medium|long
     'short'  → candlestick patterns
     'medium' → chart patterns
     'long'   → harmonic patterns
-    Costs 1 credit (or 1 free analysis). Cache hits are free.
+    Always free — data is served from DB cache. Credits are only deducted for live external analysis.
     """
-    cognito_sub  = claims.get("sub", "")
     pattern_type = _MODE_PARAM_MAP.get(mode.lower(), ModeEnum.CANDLESTICK)
 
     result = get_stock_analysis(ticker, pattern_type)
@@ -176,14 +174,6 @@ def stock_analysis(
             status_code=404,
             detail=f"No {pattern_type.value} patterns found for {ticker.upper()}",
         )
-
-    check_and_deduct_credit(
-        cognito_sub=cognito_sub,
-        ticker=ticker,
-        analysis_type="analysis",
-        credit_cost=CREDIT_COST_ANALYSIS,
-        cache_hit=False,
-    )
 
     language_code = _resolve_language_code(accept_language)
     if language_code and language_code not in {"en", "en-us", "en-gb"}:
@@ -417,11 +407,35 @@ def register(body: dict[str, Any] = {}) -> dict[str, Any]:
 @router.post("/stocks/run-analysis-external-stock")
 def run_analysis_external_stock(
     body: dict[str, Any],
+    claims: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
+    """
+    Triggers live Kafka analysis for a stock not in the DB.
+    Deducts 1 credit — only for genuinely external stocks (not preloaded).
+    Tab switches never reach this endpoint so they are always free.
+    """
     ticker = body.get("ticker", "")
+    cognito_sub = claims.get("sub", "")
 
     try:
         result = external_stock_analysis_service.trigger_analysis(ticker)
+
+        # Deduct credit if:
+        # 1. Kafka was triggered (new external stock) — published
+        # 2. Stock already in DB but marked is_external=True — skipped but still external
+        # Preloaded/internal stocks (is_external=False) are always free
+        status = result.get("status")
+        if status == "published" or (
+            status == "skipped" and external_stock_analysis_service.is_external_stock(ticker)
+        ):
+            check_and_deduct_credit(
+                cognito_sub=cognito_sub,
+                ticker=ticker,
+                analysis_type="external_analysis",
+                credit_cost=CREDIT_COST_ANALYSIS,
+                cache_hit=False,
+            )
+
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
