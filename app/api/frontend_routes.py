@@ -365,18 +365,20 @@ def admin_set_subscription(
     claims: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
-    Dev/test endpoint — manually set subscription_type and optionally top up credits
-    for the currently authenticated user.
+    Dev/test endpoint — set subscription_type and credits for the currently authenticated user.
 
     Body: { "subscription_type": "pro" | "basic", "credits": 10 }
+    Credits value replaces existing credits, not adds to them.
     """
     from app.services.database_service import get_db_session
     from app.models.user_profile import UserProfile
 
     cognito_sub       = claims.get("sub", "")
-    subscription_type = body.get("subscription_type", "pro")
-    credits_to_add    = int(body.get("credits", 0))
+    subscription_type = body.get("subscription_type")
+    credits_value     = body.get("credits")
 
+    if subscription_type is None:
+        raise HTTPException(status_code=422, detail="subscription_type is required")
     if subscription_type not in {"pro", "basic"}:
         raise HTTPException(status_code=422, detail="subscription_type must be 'pro' or 'basic'")
 
@@ -384,13 +386,12 @@ def admin_set_subscription(
     try:
         profile = session.get(UserProfile, cognito_sub)
         if profile is None:
-            profile = UserProfile(cognito_sub=cognito_sub, subscription_type=subscription_type)
+            profile = UserProfile(cognito_sub=cognito_sub)
             session.add(profile)
-        else:
-            profile.subscription_type = subscription_type
 
-        if credits_to_add > 0:
-            profile.credits_remaining += credits_to_add
+        profile.subscription_type = subscription_type
+        if credits_value is not None:
+            profile.credits_remaining = int(credits_value)
 
         session.commit()
         return {
