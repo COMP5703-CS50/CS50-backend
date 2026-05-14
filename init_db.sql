@@ -24,6 +24,17 @@ BEGIN
 END;
 $$;
 
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'assets' AND column_name = 'is_external'
+    ) THEN
+        ALTER TABLE public.assets ADD COLUMN is_external BOOLEAN NOT NULL DEFAULT FALSE;
+    END IF;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS public.financial_1h (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     asset_id UUID NOT NULL REFERENCES public.assets (id),
