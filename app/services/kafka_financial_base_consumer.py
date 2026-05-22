@@ -14,11 +14,12 @@ logger = logging.getLogger(__name__)
 
 
 class BaseFinancialPriceConsumer:
-    def __init__(self, topic: str, group_id: str, timeframe: str, batch_size: int = 50):
+    def __init__(self, topic: str, group_id: str, timeframe: str, batch_size: int = 50, flush_interval: float = 10.0):
         self.topic = topic
         self.group_id = group_id
         self.timeframe = timeframe
         self.batch_size = batch_size
+        self.flush_interval = flush_interval
         self.consumer: Optional[Consumer] = None
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -27,11 +28,12 @@ class BaseFinancialPriceConsumer:
         self.messages_failed = 0
 
         logger.info(
-            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s",
+            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s flush_interval=%ss",
             self.timeframe,
             self.topic,
             self.group_id,
             self.batch_size,
+            self.flush_interval,
         )
 
     def _message_metadata(self, msg) -> str:
@@ -91,6 +93,12 @@ class BaseFinancialPriceConsumer:
 
             try:
                 timestamp = datetime.fromisoformat(str(data["timestamp"]).replace("Z", "+00:00"))
+                # Truncate to candle boundary so sub-interval ticks collapse into one row
+                if self.timeframe == "1m":
+                    timestamp = timestamp.replace(second=0, microsecond=0)
+                elif self.timeframe == "1h":
+                    timestamp = timestamp.replace(minute=0, second=0, microsecond=0)
+
             except (ValueError, TypeError) as exc:
                 logger.warning(
                     "[%s] Invalid timestamp format symbol=%s timestamp=%s error=%s",
@@ -152,7 +160,10 @@ class BaseFinancialPriceConsumer:
             logger.error("[%s] Consumer not initialized", self.timeframe)
             return
 
+        import time
+
         batch = []
+        last_flush_time = time.monotonic()
         try:
             self.consumer.subscribe([self.topic])
             logger.info("[%s] Subscribed to topic=%s", self.timeframe, self.topic)
@@ -160,6 +171,15 @@ class BaseFinancialPriceConsumer:
             while self.running:
                 msg = self.consumer.poll(timeout=1.0)
                 if msg is None:
+                    if batch and (time.monotonic() - last_flush_time) >= self.flush_interval:
+                        try:
+                            bulk_insert_financial_prices(self.timeframe, batch)
+                            batch.clear()
+                            last_flush_time = time.monotonic()
+                        except Exception as exc:
+                            logger.error("[%s] Failed to flush partial batch: %s", self.timeframe, exc)
+                            self.messages_failed += len(batch)
+                            batch.clear()
                     continue
 
                 if msg.error():
@@ -185,6 +205,7 @@ class BaseFinancialPriceConsumer:
                 if parsed_data:
                     batch.append(parsed_data)
                     self.messages_processed += 1
+                    last_flush_time = time.monotonic()
                     if len(batch) >= self.batch_size:
                         try:
                             bulk_insert_financial_prices(self.timeframe, batch)

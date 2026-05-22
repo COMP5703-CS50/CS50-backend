@@ -8,11 +8,13 @@ from app.models.schemas import (
     NewsResponse,
     SocialSentimentResponse,
     SocialSentimentDetailsResponse,
+    StockTwitsResponse,
 )
 from app.services.fundamentals_service import get_fundamentals
 from app.services.calendar_events_service import get_calendar_events
 from app.services.news_service import get_news
 from app.services.social_sentiment_service import get_social_platform_top, get_social_platform_ticker
+from app.services.stocktwits_service import get_stocktwits_messages
 
 router = APIRouter()
 
@@ -166,4 +168,37 @@ def get_social_platform_sentiment_ticker_endpoint(symbol: str) -> SocialSentimen
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to fetch social platform sentiment for ticker: {str(exc)}") from exc
+
+
+@router.get("/social/{symbol}", response_model=StockTwitsResponse)
+def get_stocktwits_endpoint(
+    symbol: str,
+    limit: int = Query(15, ge=1, le=30, description="Number of messages to return (1-30)")
+) -> StockTwitsResponse:
+    """
+    Get recent StockTwits messages for a given ticker.
+
+    Path parameters:
+    - symbol: Stock ticker symbol (e.g., "AAPL")
+
+    Query parameters:
+    - limit: Number of messages to return (1-30, defaults to 15)
+
+    Returns:
+    - StockTwitsResponse with:
+      * username of the poster
+      * created_at timestamp
+      * sentiment (Bullish / Bearish / null)
+      * likes count
+      * body (message text)
+
+    Example: GET /api/social/AAPL
+    Example: GET /api/social/TSLA?limit=20
+    """
+    try:
+        return get_stocktwits_messages(symbol, limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch StockTwits messages: {str(exc)}") from exc
 

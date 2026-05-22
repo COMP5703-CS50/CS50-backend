@@ -16,11 +16,12 @@ logger = logging.getLogger(__name__)
 
 
 class BasePatternConsumer:
-    def __init__(self, topic: str, group_id: str, pattern_type: str, batch_size: int = 5):
+    def __init__(self, topic: str, group_id: str, pattern_type: str, batch_size: int = 5, flush_interval: float = 10.0):
         self.topic = topic
         self.group_id = group_id
         self.pattern_type = pattern_type
         self.batch_size = batch_size
+        self.flush_interval = flush_interval
         self.consumer: Optional[Consumer] = None
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -29,11 +30,12 @@ class BasePatternConsumer:
         self.messages_failed = 0
 
         logger.info(
-            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s",
+            "Initialized %s consumer for topic=%s group_id=%s batch_size=%s flush_interval=%ss",
             self.pattern_type,
             self.topic,
             self.group_id,
             self.batch_size,
+            self.flush_interval,
         )
 
     def _create_consumer(self) -> Consumer:
@@ -74,7 +76,10 @@ class BasePatternConsumer:
             logger.error("[%s] Consumer not initialized", self.pattern_type)
             return
 
+        import time
+
         batch = []
+        last_flush_time = time.monotonic()
         try:
             self.consumer.subscribe([self.topic])
             logger.info("[%s] Subscribed to topic=%s", self.pattern_type, self.topic)
@@ -82,6 +87,19 @@ class BasePatternConsumer:
             while self.running:
                 msg = self.consumer.poll(timeout=1.0)
                 if msg is None:
+                    if batch and (time.monotonic() - last_flush_time) >= self.flush_interval:
+                        try:
+                            bulk_insert_detected_patterns_from_kafka_payloads(batch)
+                            for payload in batch:
+                                symbol = str(payload.get("stock_ticker") or payload.get("instrument") or "").strip().upper()
+                                if symbol:
+                                    clear_instrument_cache(symbol)
+                            batch.clear()
+                            last_flush_time = time.monotonic()
+                        except Exception as exc:
+                            logger.error("[%s] Failed to flush partial batch: %s", self.pattern_type, exc)
+                            self.messages_failed += len(batch)
+                            batch.clear()
                     continue
 
                 if msg.error():
@@ -107,6 +125,7 @@ class BasePatternConsumer:
                 if parsed_payload:
                     batch.append(parsed_payload)
                     self.messages_processed += 1
+                    last_flush_time = time.monotonic()
                     if len(batch) >= self.batch_size:
                         try:
                             inserted = bulk_insert_detected_patterns_from_kafka_payloads(batch)
