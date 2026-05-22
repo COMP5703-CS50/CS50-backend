@@ -23,6 +23,7 @@ dependencies = [
     "deep-translator>=1.11.4",
     "yfinance>=0.2.0",
     "pybreaker>=1.1.0",
+    "curl-cffi>=0.7.0",
 ]
 requires-python = ">=3.11,<3.14"
 

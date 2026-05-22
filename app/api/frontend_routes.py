@@ -59,7 +59,7 @@ _TIMEFRAME_PARAM_MAP: dict[str, str] = {
 _TIMEFRAME_LIMIT_MAP: dict[str, int] = {
     "short": 390,
     "medium": 720,
-    "long": 365,
+    "long": 500,
 }
 
 
@@ -271,7 +271,7 @@ def generate_stock_ai_summary(
     language_code = _resolve_language_code(accept_language)
     if language_code and language_code.lower() not in {"en", "en-us", "en-gb"}:
         try:
-            summaries = [{'pattern_name': item['pattern_name'], 'summary': translate_text(language_code, item['summary'])} for item in summaries]
+            summaries = [{'pattern_name': translate_text(language_code, item['pattern_name']), 'summary': translate_text(language_code, item['summary'])} for item in summaries]
         except (ValueError, RuntimeError) as exc:
             # Fail open so summary endpoint still returns if translation is unavailable.
             logger.warning("Summary translation skipped for %s (%s): %s", normalized_ticker, language_code, exc)

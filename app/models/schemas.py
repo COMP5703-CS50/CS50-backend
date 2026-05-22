@@ -405,3 +405,18 @@ class StockSummaryResponse(BaseModel):
     ticker: str
     category: ModeEnum
     summaries: List[PatternSummaryItem]
+
+
+# StockTwits Schemas
+class StockTwitsMessage(BaseModel):
+    username: Optional[str] = None
+    created_at: Optional[str] = None
+    sentiment: Optional[str] = None
+    likes: int = 0
+    body: Optional[str] = None
+
+
+class StockTwitsResponse(BaseModel):
+    symbol: str
+    total_count: int = 0
+    messages: List[StockTwitsMessage] = Field(default_factory=list)

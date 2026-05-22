@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
+from app.services.asset_service import _format_pattern_name
 from app.services.cache_service import cache_stock_summary, get_stock_summary_from_cache
 from app.services.circuit_breaker_service import call_with_circuit_breaker
 from app.services.database_service import get_detected_patterns, search_stock
@@ -101,7 +102,7 @@ def build_stock_pattern_summary_context(
 		category=category_lower,
 		confidence_score=float(getattr(pattern, "confidence", 0.0) or 0.0),
 		context_score=_context_score_from_pattern(pattern),
-		pattern_name=str(getattr(pattern, "pattern", "Unknown Pattern") or "Unknown Pattern"),
+		pattern_name=_format_pattern_name(str(getattr(pattern, "pattern", "Unknown Pattern") or "Unknown Pattern")),
 		pattern_category=str(getattr(pattern, "category", category_lower) or category_lower),
 		trend=_trend_from_pattern(pattern),
 		pattern_rows=pattern_rows,
@@ -149,7 +150,7 @@ def _generate_single_pattern_summary(
 	except Exception as exc:
 		logger.warning("LLM summary generation failed for %s (%s), using static fallback: %s", symbol, category, exc)
 		summary = build_static_stock_pattern_summary(context)
-	return {'pattern_name': context.pattern_name, 'summary': summary}
+	return {'pattern_name': _format_pattern_name(context.pattern_name), 'summary': summary}
 
 
 def generate_stock_pattern_summaries(
