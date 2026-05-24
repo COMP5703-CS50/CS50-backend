@@ -93,11 +93,6 @@ class BaseFinancialPriceConsumer:
 
             try:
                 timestamp = datetime.fromisoformat(str(data["timestamp"]).replace("Z", "+00:00"))
-                # Truncate to candle boundary so sub-interval ticks collapse into one row
-                if self.timeframe == "1m":
-                    timestamp = timestamp.replace(second=0, microsecond=0)
-                elif self.timeframe == "1h":
-                    timestamp = timestamp.replace(minute=0, second=0, microsecond=0)
 
             except (ValueError, TypeError) as exc:
                 logger.warning(
