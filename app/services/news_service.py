@@ -1,4 +1,5 @@
 import logging
+from functools import lru_cache
 from typing import Dict, Any, Optional, List
 
 import yfinance as yf
@@ -13,9 +14,104 @@ from app.models.schemas import (
     NewsResolution,
     NewsMetadata,
     NewsFinance,
+    NewsSentiment,
+    NewsOverallSentiment,
 )
 
 logger = logging.getLogger(__name__)
+
+_FINBERT_MODEL = "ProsusAI/finbert"
+
+# FinBERT label → domain label
+_LABEL_MAP = {
+    "positive": "bullish",
+    "negative": "bearish",
+    "neutral": "neutral",
+}
+
+
+@lru_cache(maxsize=1)
+def _get_pipeline():
+    """Lazily load FinBERT; cached so the model is only downloaded and loaded once."""
+    try:
+        from transformers import pipeline as hf_pipeline
+        return hf_pipeline(
+            "text-classification",
+            model=_FINBERT_MODEL,
+            device=-1,          # CPU; change to 0 for GPU
+            truncation=True,
+            max_length=512,
+        )
+    except Exception as exc:
+        logger.error(f"Failed to load FinBERT pipeline: {exc}")
+        return None
+
+
+def _analyze_sentiment(text: str) -> NewsSentiment:
+    """Run text through FinBERT and return a NewsSentiment."""
+    fallback = NewsSentiment(label="neutral", score=0.0, confidence="low")
+    if not text or not text.strip():
+        return fallback
+
+    pipe = _get_pipeline()
+    if pipe is None:
+        return fallback
+
+    try:
+        result = pipe(text[:512])[0]   # truncate before inference too
+        raw_label: str = result["label"].lower()
+        confidence_score: float = round(float(result["score"]), 4)
+
+        label = _LABEL_MAP.get(raw_label, "neutral")
+        # signed_score: +1 → bullish, -1 → bearish, 0 → neutral
+        if label == "bullish":
+            signed_score = confidence_score
+        elif label == "bearish":
+            signed_score = -confidence_score
+        else:
+            signed_score = 0.0
+
+        confidence = (
+            "high" if confidence_score >= 0.85
+            else "medium" if confidence_score >= 0.65
+            else "low"
+        )
+
+        return NewsSentiment(
+            label=label,
+            score=round(signed_score, 4),
+            confidence=confidence,
+        )
+    except Exception as exc:
+        logger.warning(f"FinBERT inference failed: {exc}")
+        return fallback
+
+
+def _compute_overall_sentiment(articles: List[NewsArticle]) -> NewsOverallSentiment:
+    """Aggregate per-article sentiments into one overall verdict."""
+    scored = [a.sentiment for a in articles if a.sentiment is not None]
+    if not scored:
+        return NewsOverallSentiment(label="neutral", score=0.0)
+
+    avg_score = round(sum(s.score for s in scored) / len(scored), 4)
+    bullish_count = sum(1 for s in scored if s.label == "bullish")
+    bearish_count = sum(1 for s in scored if s.label == "bearish")
+    neutral_count = sum(1 for s in scored if s.label == "neutral")
+
+    if avg_score > 0.05:
+        label = "bullish"
+    elif avg_score < -0.05:
+        label = "bearish"
+    else:
+        label = "neutral"
+
+    return NewsOverallSentiment(
+        label=label,
+        score=avg_score,
+        bullish_count=bullish_count,
+        bearish_count=bearish_count,
+        neutral_count=neutral_count,
+    )
 
 
 def _parse_news_article(article: Dict[str, Any]) -> NewsArticle:
@@ -80,7 +176,6 @@ def _parse_news_article(article: Dict[str, Any]) -> NewsArticle:
         finance_data = content_data.get("finance", {})
         finance = NewsFinance(premiumFinance=finance_data.get("premiumFinance"))
 
-        # Create content
         content = NewsContent(
             id=content_data.get("id"),
             contentType=content_data.get("contentType"),
@@ -101,7 +196,14 @@ def _parse_news_article(article: Dict[str, Any]) -> NewsArticle:
             storyline=content_data.get("storyline"),
         )
 
-        return NewsArticle(id=article_id, content=content)
+        sentiment_text = " ".join(filter(None, [
+            content_data.get("title"),
+            content_data.get("description"),
+            content_data.get("summary"),
+        ]))
+        sentiment = _analyze_sentiment(sentiment_text)
+
+        return NewsArticle(id=article_id, content=content, sentiment=sentiment)
 
     except Exception as exc:
         logger.error(f"Error parsing news article: {exc}")
@@ -114,24 +216,24 @@ def fetch_news(symbol: str, limit: Optional[int] = None) -> NewsResponse:
         ticker = yf.Ticker(symbol)
         info = ticker.info or {}
 
-        # Fetch news from yfinance
         news_list = ticker.news or []
 
-        # Parse articles
         articles = []
         for article in news_list:
             parsed_article = _parse_news_article(article)
             articles.append(parsed_article)
 
-        # Apply limit if specified
         if limit:
             articles = articles[:limit]
+
+        overall_sentiment = _compute_overall_sentiment(articles)
 
         return NewsResponse(
             symbol=symbol.upper(),
             name=info.get("longName"),
             articles=articles,
             total_count=len(articles),
+            overall_sentiment=overall_sentiment,
         )
 
     except Exception as exc:
@@ -152,4 +254,3 @@ def get_news(symbol: str, limit: Optional[int] = None) -> NewsResponse:
         raise ValueError("Limit must be at least 1")
 
     return fetch_news(symbol_upper, limit)
-
