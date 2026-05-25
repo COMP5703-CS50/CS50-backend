@@ -14,6 +14,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 _SUMMARY_CACHE_TTL_SECONDS = 900
+_EXTERNAL_DATA_CACHE_TTL_SECONDS = 300
 
 # Redis client instance
 _redis_client: Optional[Redis] = None
@@ -64,6 +65,10 @@ def _summary_cache_key(
     return f"safeguard:summary:{symbol.upper()}:category_{category.lower()}"
 
 
+def _external_data_cache_key(namespace: str, identifier: str) -> str:
+    return f"safeguard:external:{namespace}:{identifier}"
+
+
 def cache_stock_summary(
     symbol: str,
     category: str,
@@ -101,6 +106,45 @@ def get_stock_summary_from_cache(
         return summary
     except Exception as exc:
         logger.warning("Failed to get AI summary from cache: %s", exc)
+        return None
+
+
+def cache_external_data(
+    namespace: str,
+    identifier: str,
+    payload: dict[str, Any],
+    ttl_seconds: int = _EXTERNAL_DATA_CACHE_TTL_SECONDS,
+) -> None:
+    client = _get_redis_client()
+    if client is None:
+        return
+
+    try:
+        client.setex(
+            _external_data_cache_key(namespace, identifier),
+            ttl_seconds,
+            json.dumps(payload),
+        )
+        logger.debug("Cached external payload %s (%s)", namespace, identifier)
+    except Exception as exc:
+        logger.warning("Failed to cache external payload %s (%s): %s", namespace, identifier, exc)
+
+
+def get_external_data_from_cache(namespace: str, identifier: str) -> Optional[dict[str, Any]]:
+    client = _get_redis_client()
+    if client is None:
+        return None
+
+    try:
+        data = client.get(_external_data_cache_key(namespace, identifier))
+        if data is None:
+            logger.debug("Cache miss for external payload %s (%s)", namespace, identifier)
+            return None
+
+        logger.debug("Cache hit for external payload %s (%s)", namespace, identifier)
+        return json.loads(data)
+    except Exception as exc:
+        logger.warning("Failed to get external payload %s (%s): %s", namespace, identifier, exc)
         return None
 
 
@@ -331,4 +375,3 @@ def clear_all_cache() -> None:
             logger.info(f"Cleared all {len(keys)} cache entries")
     except Exception as exc:
         logger.warning(f"Failed to clear all cache: {exc}")
-

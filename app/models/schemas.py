@@ -321,6 +321,20 @@ class NewsFinance(BaseModel):
     premiumFinance: Optional[Dict[str, Any]] = None
 
 
+class NewsSentimentSummary(BaseModel):
+    label: str = "neutral"
+    score: float = 0.0
+    article_count: int = 0
+    positive_count: int = 0
+    negative_count: int = 0
+    neutral_count: int = 0
+
+
+class NewsContextScore(BaseModel):
+    score: float = 0.0
+    signal: str = "neutral"
+
+
 class NewsContent(BaseModel):
     id: Optional[str] = None
     contentType: Optional[str] = None
@@ -339,6 +353,12 @@ class NewsContent(BaseModel):
     metadata: Optional[NewsMetadata] = None
     finance: Optional[NewsFinance] = None
     storyline: Optional[str] = None
+    primaryUrl: Optional[str] = None
+    sentimentLabel: Optional[str] = None
+    sentimentScore: Optional[float] = None
+    relevanceScore: Optional[float] = None
+    recencyScore: Optional[float] = None
+    rankingScore: Optional[float] = None
 
 
 class NewsArticle(BaseModel):
@@ -351,6 +371,8 @@ class NewsResponse(BaseModel):
     name: Optional[str] = None
     articles: List[NewsArticle] = Field(default_factory=list)
     total_count: int = 0
+    sentiment: NewsSentimentSummary = Field(default_factory=NewsSentimentSummary)
+    news_context: NewsContextScore = Field(default_factory=NewsContextScore)
 
 
 class CalendarEventsResponse(BaseModel):
@@ -398,6 +420,7 @@ class SocialSentimentDetailsResponse(BaseModel):
     sentiment: Optional[str] = None
     sentiment_score: Optional[float] = None
     subreddits: Optional[List[str]] = Field(default_factory=list)
+    source_breakdown: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     last_updated: Optional[str] = None
 
 
@@ -409,14 +432,25 @@ class StockSummaryResponse(BaseModel):
 
 # StockTwits Schemas
 class StockTwitsMessage(BaseModel):
+    id: Optional[int] = None
     username: Optional[str] = None
     created_at: Optional[str] = None
     sentiment: Optional[str] = None
     likes: int = 0
     body: Optional[str] = None
+    source: Optional[str] = None
+    url: Optional[str] = None
+    sentiment_score: Optional[float] = None
+    relevance_score: Optional[float] = None
+    recency_score: Optional[float] = None
+    engagement_score: Optional[float] = None
+    quality_score: Optional[float] = None
+    ranking_score: Optional[float] = None
 
 
 class StockTwitsResponse(BaseModel):
     symbol: str
     total_count: int = 0
     messages: List[StockTwitsMessage] = Field(default_factory=list)
+    sentiment: Optional[Dict[str, Any]] = None
+    source_breakdown: Optional[List[Dict[str, Any]]] = Field(default_factory=list)

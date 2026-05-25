@@ -80,7 +80,7 @@ def get_news_endpoint(symbol: str, limit: int = Query(None, ge=1, le=100)) -> Ne
     - symbol: Stock ticker symbol (e.g., "AAPL")
 
     Query parameters:
-    - limit: Maximum number of articles to return (1-100, optional)
+    - limit: Maximum number of highest-ranked articles to return (1-100, optional)
 
     Returns:
     - NewsResponse with comprehensive news data including:
@@ -90,8 +90,12 @@ def get_news_endpoint(symbol: str, limit: int = Query(None, ge=1, le=100)) -> Ne
       * Provider information and source
       * Thumbnail images with multiple resolutions
       * Canonical and click-through URLs
+      * A direct primary URL for frontend linking
+      * Local sentiment/relevance/recency/ranking scores per article
       * Metadata (editors pick status)
       * Finance-specific data (premium status)
+      * Aggregated sentiment across the returned article set
+      * Articles are ordered best-first, with latest-day relevance weighted heavily
 
     Example: GET /api/news/AAPL?limit=10
     """
@@ -154,8 +158,9 @@ def get_social_platform_sentiment_ticker_endpoint(symbol: str) -> SocialSentimen
     - SocialSentimentDetailsResponse with:
       * Current mention count and 24h comparison
       * Upvote score and ranking information
-      * Sentiment analysis and sentiment score
-      * List of subreddits discussing this ticker
+      * Aggregated sentiment analysis and sentiment score
+      * List of subreddits/filters discussing this ticker
+      * Source breakdown across ApeWisdom communities
       * Last updated timestamp
 
     Example: GET /api/social-platform-sentiment/AAPL
@@ -182,7 +187,7 @@ def get_stocktwits_endpoint(
     - symbol: Stock ticker symbol (e.g., "AAPL")
 
     Query parameters:
-    - limit: Number of messages to return (1-30, defaults to 15)
+    - limit: Number of highest-ranked messages to return (1-30, defaults to 15)
 
     Returns:
     - StockTwitsResponse with:
@@ -191,6 +196,11 @@ def get_stocktwits_endpoint(
       * sentiment (Bullish / Bearish / null)
       * likes count
       * body (message text)
+      * clickable StockTwits message URL
+      * local recency/engagement/relevance/ranking scores
+      * aggregated sentiment across returned posts plus ApeWisdom crowd signal
+      * source breakdown for StockTwits and ApeWisdom
+      * Messages are ordered best-first, with latest-day relevance weighted heavily
 
     Example: GET /api/social/AAPL
     Example: GET /api/social/TSLA?limit=20
@@ -201,4 +211,3 @@ def get_stocktwits_endpoint(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to fetch StockTwits messages: {str(exc)}") from exc
-
