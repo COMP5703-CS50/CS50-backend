@@ -341,9 +341,24 @@ class NewsContent(BaseModel):
     storyline: Optional[str] = None
 
 
+class NewsSentiment(BaseModel):
+    label: str  # "bullish", "bearish", "neutral"
+    score: float  # -1.0 (most bearish) to 1.0 (most bullish)
+    confidence: str  # "high", "medium", "low"
+
+
+class NewsOverallSentiment(BaseModel):
+    label: str  # "bullish", "bearish", "neutral"
+    score: float
+    bullish_count: int = 0
+    bearish_count: int = 0
+    neutral_count: int = 0
+
+
 class NewsArticle(BaseModel):
     id: Optional[str] = None
     content: Optional[NewsContent] = None
+    sentiment: Optional[NewsSentiment] = None
 
 
 class NewsResponse(BaseModel):
@@ -351,6 +366,7 @@ class NewsResponse(BaseModel):
     name: Optional[str] = None
     articles: List[NewsArticle] = Field(default_factory=list)
     total_count: int = 0
+    overall_sentiment: Optional[NewsOverallSentiment] = None
 
 
 class CalendarEventsResponse(BaseModel):
